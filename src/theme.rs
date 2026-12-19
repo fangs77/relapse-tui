@@ -14,7 +14,7 @@ pub struct Theme {
 pub const THEMES: [Theme; 2] = [
     Theme {
         name: "relapse",
-        title: ("relapse", " cli"),
+        title: ("relapse", " tui"),
         art: &["▀████████▄  ", "█▄       ██ ", "███ ▀████▀  ", "██    ▀██▄  ", " ▀      ▀██▄"],
         bright: "255;255;255",
         text: "214;214;214",
