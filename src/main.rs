@@ -1,4 +1,5 @@
 mod app;
+mod autoexec;
 mod config;
 mod client;
 mod editor;

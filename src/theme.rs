@@ -9,9 +9,12 @@ pub struct Theme {
     pub accent: &'static str,
     pub band: &'static str,
     pub ink: &'static str,
+    pub tint: &'static str,
+    pub third: &'static str,
+    pub marks: &'static [&'static str],
 }
 
-pub const THEMES: [Theme; 2] = [
+pub const THEMES: [Theme; 4] = [
     Theme {
         name: "relapse",
         title: ("relapse", " tui"),
@@ -23,6 +26,9 @@ pub const THEMES: [Theme; 2] = [
         accent: "255;255;255",
         band: "28;28;28",
         ink: "0;0;0",
+        tint: "255;255;255",
+        third: "255;255;255",
+        marks: &[],
     },
     Theme {
         name: "neuro.net",
@@ -35,6 +41,39 @@ pub const THEMES: [Theme; 2] = [
         accent: "143;163;201",
         band: "23;26;33",
         ink: "9;11;15",
+        tint: "143;163;201",
+        third: "143;163;201",
+        marks: &[],
+    },
+    Theme {
+        name: "systemfive",
+        title: ("system", "five"),
+        art: &["▄██▀██▄     ", "██    ▀     ", " ▀▀███▄     ", "▄▄    ██    ", " ▀████▀█ █  ", "        █▀  "],
+        bright: "226;236;246",
+        text: "198;212;232",
+        muted: "125;146;178",
+        faint: "58;72;98",
+        accent: "1;98;218",
+        band: "12;28;56",
+        ink: "5;34;77",
+        tint: "40;90;170",
+        third: "40;90;170",
+        marks: &["sssssss    ", "ss    s    ", " ssssss    ", "ss    ss   ", " ssssssv v ", "        vv  "],
+    },
+    Theme {
+        name: "linusware",
+        title: ("linus", "ware"),
+        art: &["   ▄█▄███   ", " ▄▄████████▄", " █▄▄█   ███▄", "█████▄▄▄█▄▄█", "███████████ ", "    ▀▀▀████ "],
+        bright: "232;246;236",
+        text: "198;220;206",
+        muted: "122;160;136",
+        faint: "52;84;64",
+        accent: "47;201;83",
+        band: "14;38;24",
+        ink: "6;28;16",
+        tint: "132;214;89",
+        third: "11;140;80",
+        marks: &["   wvwvvv   ", " wvvvwwwvvvw", " aaaa   wvvw", "aaaaaaaaaaaa", "aaaaaaaaaaa ", "    aaaaaaa "],
     },
 ];
 

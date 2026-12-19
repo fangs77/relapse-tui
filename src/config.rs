@@ -343,3 +343,39 @@ pub fn delete(name: &str) -> Result<(), String> {
     trash(&data)?;
     trash(&config_dir().join("profiles").join(name))
 }
+
+pub fn global_autoexec() -> PathBuf {
+    read_object(&config_dir().join("config.json")).ok().and_then(|map| map.get("autoexec").and_then(Value::as_str).filter(|p| Path::new(p).is_absolute()).map(PathBuf::from)).unwrap_or_else(|| config_dir().join("autoexec"))
+}
+
+pub fn autoexec_override(profile: &str) -> Result<Option<String>, String> {
+    Ok(read_object(&profile_path(profile))?.get("override").and_then(|o| o.get("autoexec")).and_then(Value::as_str).map(str::to_string))
+}
+
+pub fn set_autoexec_override(profile: &str, value: Option<&str>) -> Result<(), String> {
+    let path = profile_path(profile);
+    let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    if strip_comments(&text) != text {
+        return Err(format!("{profile}'s settings have comments in them, so set its autoexec folder by hand (o on the profiles tab)"));
+    }
+    let mut root = read_object(&path)?;
+    let mut overrides = match root.remove("override") {
+        Some(Value::Object(map)) => map,
+        None => Map::new(),
+        _ => return Err("profile override must be an object".into()),
+    };
+    match value {
+        Some(folder) => {
+            overrides.insert("autoexec".into(), json!(folder));
+        }
+        None => {
+            overrides.shift_remove("autoexec");
+        }
+    }
+    root.insert("override".into(), Value::Object(overrides));
+    let out = serde_json::to_string_pretty(&Value::Object(root)).map_err(|e| e.to_string())? + "\n";
+    let temporary = path.with_extension(format!("tmp.{}", std::process::id()));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary).map_err(|e| e.to_string())?;
+    file.write_all(out.as_bytes()).map_err(|e| e.to_string())?;
+    fs::rename(&temporary, &path).map_err(|e| e.to_string())
+}

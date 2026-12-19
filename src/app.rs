@@ -1,3 +1,4 @@
+use crate::autoexec::{self, Script};
 use crate::config;
 use crate::client::{Client, Event, Place};
 use crate::editor::{Act, Editor};
@@ -15,7 +16,7 @@ use std::{env, fs, io};
 
 const PLACE_HELPER: &str = include_str!("place.luau");
 
-pub const TABS: [&str; 5] = ["scripts", "output", "clients", "profiles", "themes"];
+pub const TABS: [&str; 6] = ["scripts", "output", "clients", "profiles", "autoexec", "themes"];
 
 fn check_target(place: &str, job: &str) -> io::Result<()> {
     if place.is_empty() && !job.is_empty() {
@@ -57,6 +58,10 @@ enum Action {
     CustomJob(String, String),
     Friend(Vec<(String, String, String)>, String),
     ClearTarget,
+    NewAutoexec,
+    DeleteAutoexec(String),
+    Scope(String),
+    Pick(String, Vec<String>),
     Folder,
     Filter,
     SaveOutput,
@@ -75,12 +80,13 @@ struct Prompt {
 
 pub struct App {
     pub tab: usize,
-    pub cursor: [usize; 5],
+    pub cursor: [usize; 6],
     pub help: bool,
     pub theme: usize,
     pub folder: PathBuf,
     pub scripts: Vec<String>,
     pub profiles: Vec<String>,
+    pub autoexec: Vec<Script>,
     pub clients: Vec<Client>,
     pub logs: Vec<String>,
     pub message: String,
@@ -113,9 +119,9 @@ impl App {
     pub fn new() -> io::Result<App> {
         let folder = settings::read("Scripts", "directory").map(PathBuf::from).unwrap_or_else(|| settings::home().join("relapse-scripts-tmpdir"));
         fs::create_dir_all(&folder)?;
-        let saved = settings::read("CLI", "theme");
+        let saved = settings::read("TUI", "theme").or_else(|| settings::read("CLI", "theme"));
         let theme = THEMES.iter().position(|t| Some(t.name) == saved.as_deref()).unwrap_or(0);
-        let mut app = App { tab: 0, cursor: [0; 5], help: false, theme, folder, scripts: vec![], profiles: vec![], clients: vec![], logs: vec![], message: "hey, hit ? if you're lost".into(), filter: String::new(), target: settings::join_target(), editor: None, infos: HashMap::new(), failed: HashSet::new(), prompt: None };
+        let mut app = App { tab: 0, cursor: [0; 6], help: false, theme, folder, scripts: vec![], profiles: vec![], autoexec: vec![], clients: vec![], logs: vec![], message: "hey, hit ? if you're lost".into(), filter: String::new(), target: settings::join_target(), editor: None, infos: HashMap::new(), failed: HashSet::new(), prompt: None };
         app.refresh();
         Ok(app)
     }
@@ -126,6 +132,7 @@ impl App {
             1 => self.logs.clone(),
             2 => self.clients.iter().map(|c| c.profile.clone()).collect(),
             3 => self.profiles.clone(),
+            4 => self.autoexec.iter().map(|s| s.name.clone()).collect(),
             _ => THEMES.iter().map(|t| t.name.to_string()).collect(),
         };
         let needle = self.filter.to_lowercase();
@@ -137,12 +144,13 @@ impl App {
         scan(&self.folder, &self.folder, 0, &mut self.scripts);
         self.scripts.sort();
         self.profiles = config::list();
+        self.autoexec = autoexec::list(&self.profiles);
         self.infos = self.profiles.iter().map(|name| (name.clone(), config::resolve(Some(name)).map_or_else(|error| vec![error], |info| config::lines(&info)))).collect();
         self.clamp();
     }
 
     fn clamp(&mut self) {
-        for tab in 0..5 {
+        for tab in 0..6 {
             let size = self.visible(tab).len();
             self.cursor[tab] = self.cursor[tab].min(size.saturating_sub(1));
         }
@@ -172,6 +180,9 @@ impl App {
             }
             match Client::connect(path.clone(), events.clone()) {
                 Ok(mut client) => {
+                    if let Some(name) = self.identify(&client) {
+                        client.profile = name;
+                    }
                     client.selected = self.clients.is_empty();
                     let name = client.profile.clone();
                     self.log("info", &name, "connected");
@@ -334,7 +345,41 @@ impl App {
     }
 
     fn menu(&mut self, action: Action, label: &str, options: Vec<String>) {
-        self.prompt = Some(Prompt { action, label: label.into(), value: String::new(), confirm: false, yes: false, options, choice: 0 });
+        self.menu_at(action, label, options, 0);
+    }
+
+    fn menu_at(&mut self, action: Action, label: &str, options: Vec<String>, choice: usize) {
+        self.prompt = Some(Prompt { action, label: label.into(), value: String::new(), confirm: false, yes: false, options, choice });
+    }
+
+    fn pick_menu(&mut self, name: String, chosen: Vec<String>, choice: usize) {
+        let mut options: Vec<String> = self.profiles.iter().map(|p| format!("{} {p}", if chosen.contains(p) { "[x]" } else { "[ ]" })).collect();
+        options.push("save".into());
+        self.menu_at(Action::Pick(name.clone(), chosen), &format!("{name} runs on:"), options, choice);
+    }
+
+    fn identify(&self, client: &Client) -> Option<String> {
+        let known: Vec<(String, String)> = self.profiles.iter().filter_map(|name| Some((name.clone(), config::resolve(Some(name)).ok()?.data_dir))).collect();
+        let mut pid = client.pid;
+        for _ in 0..6 {
+            if pid <= 1 {
+                break;
+            }
+            let read = |file: &str| fs::read(format!("/proc/{pid}/{file}")).unwrap_or_default();
+            let args: Vec<String> = read("cmdline").split(|b| *b == 0).map(|part| String::from_utf8_lossy(part).into_owned()).collect();
+            if let Some(name) = args.windows(2).find(|pair| pair[0] == "--profile" && known.iter().any(|(n, _)| *n == pair[1])).map(|pair| pair[1].clone()) {
+                return Some(name);
+            }
+            let env = String::from_utf8_lossy(&[read("environ"), read("cmdline")].concat()).into_owned();
+            let mut hits: Vec<&(String, String)> = known.iter().filter(|(_, data)| env.match_indices(data.as_str()).any(|(at, _)| !env[at + data.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))).collect();
+            hits.sort_by_key(|(_, data)| std::cmp::Reverse(data.len()));
+            if let Some((name, _)) = hits.first() {
+                return Some(name.clone());
+            }
+            let stat = String::from_utf8_lossy(&read("stat")).into_owned();
+            pid = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(1)).and_then(|p| p.parse().ok()).unwrap_or(0);
+        }
+        self.profiles.iter().find(|name| **name == client.profile).cloned()
     }
 
     fn arm(&mut self, index: usize, events: &Sender<Event>) {
@@ -343,7 +388,7 @@ impl App {
             return;
         }
         let session = client.session();
-        if client.execute("relapse-cli-place.luau", PLACE_HELPER).is_ok() {
+        if client.execute("relapse-tui-place.luau", PLACE_HELPER).is_ok() {
             client.armed = Some(session);
             client.requests = Some(Client::watch_place(client.socket.clone(), events.clone()));
         }
@@ -402,6 +447,44 @@ impl App {
                 if value == "y" {
                     config::delete(&name).map_err(|error| bad(&error))?;
                     self.message = format!("{name} went to the trash");
+                }
+            }
+            Action::NewAutoexec => {
+                let path = autoexec::create(&value).map_err(|error| bad(&error))?;
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let mut editor = Editor::open(path, name, None, false)?;
+                editor.autoexec = true;
+                self.editor = Some(editor);
+                self.message = "ctrl+s to save, esc to leave".into();
+            }
+            Action::DeleteAutoexec(name) => {
+                if value == "y" {
+                    let notes = autoexec::delete(&name, &self.profiles).map_err(|error| bad(&error))?;
+                    self.message = format!("deleted {name} {notes}");
+                }
+            }
+            Action::Scope(name) => {
+                if value == "0" {
+                    let notes = autoexec::set_scope(&name, None, &self.profiles).map_err(|error| bad(&error))?;
+                    self.message = format!("{name} runs on every profile {notes}");
+                } else {
+                    let current = self.autoexec.iter().find(|s| s.name == name).and_then(|s| s.scope.clone()).unwrap_or_default();
+                    self.pick_menu(name, current, 0);
+                }
+            }
+            Action::Pick(name, mut chosen) => {
+                let index = value.parse::<usize>().unwrap_or(usize::MAX);
+                if let Some(profile) = self.profiles.get(index).cloned() {
+                    match chosen.iter().position(|p| *p == profile) {
+                        Some(at) => {
+                            chosen.remove(at);
+                        }
+                        None => chosen.push(profile),
+                    }
+                    self.pick_menu(name, chosen, index);
+                } else {
+                    let notes = autoexec::set_scope(&name, Some(chosen.clone()), &self.profiles).map_err(|error| bad(&error))?;
+                    self.message = format!("{name} runs on {} {notes}", chosen.join(", "));
                 }
             }
             Action::ClearTarget => {
@@ -521,9 +604,17 @@ impl App {
                 editor.save()?;
                 let script = editor.script.clone();
                 let title = editor.title.clone();
+                let autoexec_edit = editor.autoexec;
                 let target = editor.target.clone();
                 if let Some(target) = target {
                     config::check(if target.is_empty() { None } else { Some(&target) }).map_err(|error| bad(&format!("saved, but the settings aren't valid: {error}")))?;
+                }
+                if autoexec_edit {
+                    let notes = autoexec::sync(&self.profiles).map_err(|error| bad(&error))?;
+                    if !notes.is_empty() {
+                        self.message = format!("saved {title}, {notes}");
+                        return Ok(());
+                    }
                 }
                 self.message = format!("saved {title}");
                 if key == "\x12" {
@@ -565,9 +656,9 @@ impl App {
         match (key, self.tab) {
             ("q", _) => return Ok(false),
             ("?", _) => self.help = !self.help,
-            ("1" | "2" | "3" | "4" | "5", _) => self.tab = key.parse::<usize>().unwrap_or(1) - 1,
-            ("\x1b[C" | "\t", _) => self.tab = (self.tab + 1) % 5,
-            ("\x1b[D", _) => self.tab = (self.tab + 4) % 5,
+            ("1" | "2" | "3" | "4" | "5" | "6", _) => self.tab = key.parse::<usize>().unwrap_or(1) - 1,
+            ("\x1b[C" | "\t", _) => self.tab = (self.tab + 1) % 6,
+            ("\x1b[D", _) => self.tab = (self.tab + 5) % 6,
             ("\x1b[A" | "k", 1) => self.cursor[1] += 1,
             ("\x1b[B" | "j", 1) => self.cursor[1] = self.cursor[1].saturating_sub(1),
             ("\x1b[A" | "k", tab) => self.cursor[tab] = self.cursor[tab].saturating_sub(1),
@@ -629,9 +720,18 @@ impl App {
             ("n", 3) => self.ask(Action::NewProfile, "name your profile:", "", false),
             ("o", 3) => if let Some(name) = name { self.open_config(Some(name))? },
             ("g", 3) => self.open_config(None)?,
-            ("\r", 4) => {
+            ("\r" | "e", 4) => if let Some(script) = self.autoexec.iter().find(|s| Some(&s.name) == name.as_ref()) {
+                let mut editor = Editor::open(autoexec::path_of(script), script.name.clone(), None, false)?;
+                editor.autoexec = true;
+                self.editor = Some(editor);
+                self.message = "ctrl+s to save, esc to leave".into();
+            },
+            ("n", 4) => self.ask(Action::NewAutoexec, "name your autoexec script:", "", false),
+            ("s", 4) => if let Some(name) = name { self.menu(Action::Scope(name), "where should it run?", vec!["every profile".into(), "only some profiles…".into()]) },
+            ("d", 4) => if let Some(name) = name { self.ask(Action::DeleteAutoexec(name.clone()), &format!("delete {name} for good?"), "", true) },
+            ("\r", 5) => {
                 self.theme = THEMES.iter().position(|t| Some(t.name.to_string()) == name).unwrap_or(0);
-                settings::write("CLI", "theme", THEMES[self.theme].name)?;
+                settings::write("TUI", "theme", THEMES[self.theme].name)?;
                 self.message = format!("switched to {}", THEMES[self.theme].name);
             }
             _ => {}

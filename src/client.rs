@@ -13,6 +13,7 @@ pub struct Place {
 pub struct Client {
     pub socket: PathBuf,
     pub profile: String,
+    pub pid: u64,
     pub ready: bool,
     pub selected: bool,
     pub place: Option<Place>,
@@ -67,7 +68,7 @@ impl Client {
         thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(120);
             while Instant::now() < deadline {
-                if let Ok(mut stream) = open(&socket, "relapse-cli.place.v2") {
+                if let Ok(mut stream) = open(&socket, "relapse-tui.place.v2") {
                     let _ = stream.set_read_timeout(None);
                     if let (Ok(mut writer), Some(queue)) = (stream.try_clone(), queue.take()) {
                         thread::spawn(move || {
@@ -115,6 +116,7 @@ impl Client {
         let mut client = Client {
             socket,
             profile,
+            pid: hello["pid"].as_u64().unwrap_or(0),
             ready: false,
             selected: false,
             place: None,

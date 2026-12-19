@@ -1,4 +1,4 @@
-local key = "__relapsecli_place_v2"
+local key = "__relapsetui_place_v2"
 local env = getgenv()
 if env[key] then
     return
@@ -46,7 +46,7 @@ local function report(target)
     end)
 end
 
-local channel = RelapseChannel.new("relapse-cli.place.v2")
+local channel = RelapseChannel.new("relapse-tui.place.v2")
 channel.Connected:Connect(function(connection)
     peers[connection] = true
     connection.Disconnected:Connect(function()

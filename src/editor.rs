@@ -15,6 +15,7 @@ pub struct Editor {
     pub json: bool,
     pub dirty: bool,
     pub target: Option<String>,
+    pub autoexec: bool,
     crlf: bool,
     lines: Vec<String>,
     row: usize,
@@ -38,7 +39,7 @@ impl Editor {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "too big to edit here, hit shift+e"));
         }
         let lines = text.split('\n').map(|line| line.trim_end_matches('\r').to_string()).collect();
-        Ok(Editor { path, title, script, json, dirty: false, target: None, crlf: text.contains("\r\n"), lines, row: 0, col: 0, top: 0, left: 0 })
+        Ok(Editor { path, title, script, json, dirty: false, target: None, autoexec: false, crlf: text.contains("\r\n"), lines, row: 0, col: 0, top: 0, left: 0 })
     }
 
     pub fn save(&mut self) -> io::Result<()> {

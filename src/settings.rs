@@ -9,8 +9,17 @@ fn file() -> PathBuf {
     env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("relapsegtk/settings.ini")
 }
 
+fn state_dir() -> PathBuf {
+    env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".local/state"))
+}
+
 fn target_file() -> PathBuf {
-    env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".local/state")).join("relapse-cli/target.ini")
+    state_dir().join("relapse-tui/target.ini")
+}
+
+fn target_source() -> PathBuf {
+    let legacy = state_dir().join("relapse-cli/target.ini");
+    if !target_file().exists() && legacy.exists() { legacy } else { target_file() }
 }
 
 fn read_from(path: &Path, section: &str, key: &str) -> Option<String> {
@@ -58,7 +67,8 @@ pub struct Target {
 }
 
 pub fn join_target() -> Target {
-    let get = |key| read_from(&target_file(), "Join", key).unwrap_or_default();
+    let source = target_source();
+    let get = |key| read_from(&source, "Join", key).unwrap_or_default();
     let place = get("place");
     if place.is_empty() {
         Target { place: get("manual-place"), job: get("manual-job"), ..Target::default() }

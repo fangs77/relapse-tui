@@ -5,7 +5,7 @@ use std::{fs, io::Write};
 const MARGIN: usize = 3;
 const GUTTER: usize = 2;
 
-const HELP: [&str; 14] = [
+const HELP: [&str; 15] = [
     "1-5 or ←→    hop between tabs",
     "↑↓ or j k    move around",
     "/            search the list (blank resets it)",
@@ -16,17 +16,19 @@ const HELP: [&str; 14] = [
     "          n new, r rename, c copy, d bin it, f switch folder",
     "clients   space ticks one, a ticks all, t makes its game your join target, f lists online friends",
     "profiles  enter picks how it starts, t sets a place id target, u unsets it, n r d o g",
+    "autoexec  enter edits, n new, s picks where it runs (everywhere or chosen profiles)",
     "output    ↑↓ scroll, c wipes it, s saves it to a file",
     "editor    ctrl+s saves, ctrl+r saves and runs, esc backs out",
     "",
     "nothing runs until a client says it's ready",
 ];
 
-const HINTS: [&[(&str, &str)]; 5] = [
+const HINTS: [&[(&str, &str)]; 6] = [
     &[("↵", "edit"), ("x", "run"), ("n", "new"), ("r", "rename"), ("c", "copy"), ("d", "delete"), ("f", "folder"), ("shift+e", "external")],
     &[("↑↓", "scroll"), ("c", "clear"), ("s", "save")],
     &[("space", "select"), ("a", "all"), ("t", "join target"), ("f", "friends")],
     &[("↵", "launch"), ("n", "new"), ("r", "rename"), ("d", "delete"), ("t", "target"), ("u", "unset"), ("o", "overrides"), ("g", "global")],
+    &[("↵", "edit"), ("n", "new"), ("s", "where it runs"), ("d", "delete")],
     &[("↵", "apply")],
 ];
 
@@ -113,11 +115,15 @@ fn modal(theme: &Theme, label: &str, value: &str, confirm: bool, yes: bool, opti
     rows
 }
 
-fn emblem(theme: &Theme) -> Vec<String> {
+fn laid_out(theme: &Theme, rows: &[&str]) -> Vec<String> {
     let tall = THEMES.iter().map(|t| t.art.len()).max().unwrap_or(0);
     let wide = THEMES.iter().flat_map(|t| t.art.iter().map(|l| l.chars().count())).max().unwrap_or(0);
     let top = (tall - theme.art.len()) / 2;
-    (0..tall).map(|i| format!("{:<wide$}", if i >= top { theme.art.get(i - top).copied().unwrap_or("") } else { "" })).collect()
+    (0..tall).map(|i| format!("{:<wide$}", if i >= top { rows.get(i - top).copied().unwrap_or("") } else { "" })).collect()
+}
+
+fn emblem(theme: &Theme) -> Vec<String> {
+    laid_out(theme, theme.art)
 }
 
 fn header(app: &App, theme: &Theme, width: usize) -> Vec<String> {
@@ -134,7 +140,11 @@ fn header(app: &App, theme: &Theme, width: usize) -> Vec<String> {
     let tabs: Vec<String> = TABS.iter().enumerate().map(|(i, tab)| if i == app.tab { bold(&underline(&paint(theme.accent, tab))) } else { paint(theme.muted, tab) }).collect();
     let text = [first, paint(theme.muted, &format!("{} scripts · {} profiles", app.scripts.len(), app.profiles.len())), tabs.join("   ")];
     let start = (art.len() - 3) / 2;
-    art.iter().enumerate().map(|(i, line)| format!("{}{}{}", paint(theme.accent, line), " ".repeat(MARGIN * 2), i.checked_sub(start).and_then(|n| text.get(n)).cloned().unwrap_or_default())).collect()
+    let marks = laid_out(theme, theme.marks);
+    art.iter().enumerate().map(|(i, line)| {
+        let tinted: String = line.chars().zip(marks[i].chars().chain(std::iter::repeat(' '))).map(|(c, m)| paint(match m { 'v' => theme.tint, 'w' => theme.third, _ => theme.accent }, &c.to_string())).collect();
+        format!("{tinted}{}{}", " ".repeat(MARGIN * 2), i.checked_sub(start).and_then(|n| text.get(n)).cloned().unwrap_or_default())
+    }).collect()
 }
 
 fn listing(app: &App, theme: &Theme, items: &[String], inner: usize, height: usize) -> Vec<Row> {
@@ -143,7 +153,8 @@ fn listing(app: &App, theme: &Theme, items: &[String], inner: usize, height: usi
     items.iter().enumerate().skip(top).take(height).map(|(i, item)| {
         let text = match app.tab {
             2 => format!("{} {}", if app.clients.get(i).is_some_and(|c| c.selected) { "●" } else { "○" }, item),
-            4 => format!("{} {item}", if THEMES[app.theme].name == item { "●" } else { "○" }),
+            4 => format!("{} {item}", if app.autoexec.get(i).is_some_and(|s| s.scope.is_none()) { "●" } else { "○" }),
+            5 => format!("{} {item}", if THEMES[app.theme].name == item { "●" } else { "○" }),
             _ => item.clone(),
         };
         let active = i == cursor;
@@ -166,6 +177,10 @@ fn details(app: &App, theme: &Theme, picked: &str, inner: usize, height: usize) 
             None => vec![row("", theme.muted, "nothing running right now", |t| paint(theme.muted, t), inner)],
         },
         3 => app.infos.get(picked).cloned().unwrap_or_default().into_iter().chain([format!("join       {}", app.target_text())]).map(labelled).collect(),
+        4 => match app.autoexec.get(app.cursor[4]) {
+            Some(script) => [format!("runs on    {}", crate::autoexec::describe(script)), format!("file       {}", crate::autoexec::path_of(script).display()), String::new()].into_iter().map(labelled).chain(fs::read_to_string(crate::autoexec::path_of(script)).unwrap_or_default().lines().take(height.saturating_sub(3)).enumerate().map(|(i, line)| row(&format!("{:>4}  ", i + 1), theme.faint, line, |t| paint(theme.text, t), inner))).collect(),
+            None => Vec::new(),
+        },
         _ => THEMES.iter().find(|t| t.name == picked).map(|t| t.art.iter().map(|l| row("", t.accent, l, |s| paint(t.accent, s), inner)).collect()).unwrap_or_default(),
     }
 }
