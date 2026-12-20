@@ -1,7 +1,9 @@
 use crate::autoexec::{self, Script};
 use crate::config;
-use crate::client::{Client, Event, Place};
+use crate::client::{Client, Event, Place, Playing};
 use crate::editor::{Act, Editor};
+use crate::history::{self, Game};
+use crate::friends;
 use crate::settings::{self, Target};
 use crate::term::Term;
 use crate::theme::THEMES;
@@ -12,11 +14,12 @@ use std::os::unix::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
+use std::thread;
 use std::{env, fs, io};
 
 const PLACE_HELPER: &str = include_str!("place.luau");
 
-pub const TABS: [&str; 6] = ["scripts", "output", "clients", "profiles", "autoexec", "themes"];
+pub const TABS: [&str; 7] = ["scripts", "output", "clients", "profiles", "autoexec", "history", "themes"];
 
 fn check_target(place: &str, job: &str) -> io::Result<()> {
     if place.is_empty() && !job.is_empty() {
@@ -41,6 +44,7 @@ enum Pick {
     Target,
     Home,
     Custom,
+    Friends,
 }
 
 #[derive(Clone)]
@@ -58,6 +62,9 @@ enum Action {
     CustomJob(String, String),
     Friend(Vec<(String, String, String)>, String),
     ClearTarget,
+    Find,
+    PlayWith(String),
+    FriendLaunch(String, Vec<(String, String, String)>),
     NewAutoexec,
     DeleteAutoexec(String),
     Scope(String),
@@ -80,13 +87,16 @@ struct Prompt {
 
 pub struct App {
     pub tab: usize,
-    pub cursor: [usize; 6],
+    pub cursor: [usize; 7],
     pub help: bool,
     pub theme: usize,
     pub folder: PathBuf,
     pub scripts: Vec<String>,
     pub profiles: Vec<String>,
     pub autoexec: Vec<Script>,
+    pub history: Vec<Game>,
+    pub full: bool,
+    events: Option<Sender<Event>>,
     pub clients: Vec<Client>,
     pub logs: Vec<String>,
     pub message: String,
@@ -121,7 +131,7 @@ impl App {
         fs::create_dir_all(&folder)?;
         let saved = settings::read("TUI", "theme").or_else(|| settings::read("CLI", "theme"));
         let theme = THEMES.iter().position(|t| Some(t.name) == saved.as_deref()).unwrap_or(0);
-        let mut app = App { tab: 0, cursor: [0; 6], help: false, theme, folder, scripts: vec![], profiles: vec![], autoexec: vec![], clients: vec![], logs: vec![], message: "hey, hit ? if you're lost".into(), filter: String::new(), target: settings::join_target(), editor: None, infos: HashMap::new(), failed: HashSet::new(), prompt: None };
+        let mut app = App { tab: 0, cursor: [0; 7], help: false, theme, folder, scripts: vec![], profiles: vec![], autoexec: vec![], history: vec![], full: false, events: None, clients: vec![], logs: vec![], message: "hey, hit ? if you're lost".into(), filter: String::new(), target: settings::join_target(), editor: None, infos: HashMap::new(), failed: HashSet::new(), prompt: None };
         app.refresh();
         Ok(app)
     }
@@ -133,6 +143,7 @@ impl App {
             2 => self.clients.iter().map(|c| c.profile.clone()).collect(),
             3 => self.profiles.clone(),
             4 => self.autoexec.iter().map(|s| s.name.clone()).collect(),
+            5 => self.history.iter().map(history::label).collect(),
             _ => THEMES.iter().map(|t| t.name.to_string()).collect(),
         };
         let needle = self.filter.to_lowercase();
@@ -145,12 +156,13 @@ impl App {
         self.scripts.sort();
         self.profiles = config::list();
         self.autoexec = autoexec::list(&self.profiles);
+        self.history = history::load();
         self.infos = self.profiles.iter().map(|name| (name.clone(), config::resolve(Some(name)).map_or_else(|error| vec![error], |info| config::lines(&info)))).collect();
         self.clamp();
     }
 
     fn clamp(&mut self) {
-        for tab in 0..6 {
+        for tab in 0..7 {
             let size = self.visible(tab).len();
             self.cursor[tab] = self.cursor[tab].min(size.saturating_sub(1));
         }
@@ -169,6 +181,7 @@ impl App {
     }
 
     pub fn discover(&mut self, events: &Sender<Event>) {
+        self.events = Some(events.clone());
         let Ok(entries) = fs::read_dir("/tmp") else { return };
         for entry in entries.flatten() {
             let path = entry.path();
@@ -202,9 +215,17 @@ impl App {
     }
 
     pub fn receive(&mut self, (socket, message): Event, events: &Sender<Event>) {
+        if let Some(profile) = socket.to_str().and_then(|s| s.strip_prefix("friends:")) {
+            self.friends_for(profile, &message.unwrap_or_default());
+            return;
+        }
         let Some(index) = self.clients.iter().position(|c| c.socket == socket) else { return };
         let Some(message) = message else {
             let gone = self.clients.remove(index);
+            if let Some(done) = &gone.playing {
+                history::record(&done.place, &done.name, &gone.profile, done.start, history::now());
+                self.history = history::load();
+            }
             self.log("info", &gone.profile, "disconnected");
             self.clamp();
             return;
@@ -218,6 +239,7 @@ impl App {
                 self.clients[index].user = user.to_string();
                 self.clients[index].display = message["display"].as_str().unwrap_or("").to_string();
             }
+            self.track(index, &message);
             self.clients[index].place = message["placeId"].as_str().map(|id| Place {
                 id: id.to_string(),
                 job: message["jobId"].as_str().unwrap_or("").to_string(),
@@ -266,7 +288,7 @@ impl App {
         let mut editor = Editor::open(path, title, None, true)?;
         editor.target = Some(target);
         self.editor = Some(editor);
-        self.message = "ctrl+s to save, esc to leave".into();
+        self.message = "ctrl+o to save, ctrl+x to leave".into();
         Ok(())
     }
 
@@ -300,25 +322,72 @@ impl App {
         }
     }
 
-    fn friends_reply(&mut self, index: usize, message: &Value) {
+    fn friend_options(message: &Value) -> (Vec<String>, Vec<(String, String, String)>) {
         let text = |friend: &Value, key: &str| friend[key].as_str().unwrap_or("").to_string();
-        let mut options = Vec::new();
-        let mut picks = Vec::new();
+        let (mut options, mut picks) = (Vec::new(), Vec::new());
         for friend in message["friends"].as_array().cloned().unwrap_or_default() {
             let (name, display, place, job, location) = (text(&friend, "name"), text(&friend, "display"), text(&friend, "place"), text(&friend, "job"), text(&friend, "location"));
             if place.is_empty() || job.is_empty() {
                 continue;
             }
             let shown = if display.is_empty() || display == name { format!("@{name}") } else { format!("{display} (@{name})") };
-            options.push(if location.is_empty() { shown.clone() } else { format!("{shown} · {location}") });
+            options.push(if location.is_empty() { shown } else { format!("{shown} · {location}") });
             picks.push((place, job, format!("{}'s game", if display.is_empty() { name } else { display })));
         }
+        (options, picks)
+    }
+
+    fn friends_reply(&mut self, index: usize, message: &Value) {
+        let (options, picks) = Self::friend_options(message);
         if picks.is_empty() {
             self.message = if message["failed"] == true { "couldn't read that account's friends".into() } else { "nobody on that friends list is in a game right now".into() };
         } else if self.prompt.is_none() {
             let source = self.clients[index].profile.clone();
             self.menu(Action::Friend(picks, source), "join which friend?", options);
         }
+    }
+
+    fn friends_for(&mut self, profile: &str, message: &Value) {
+        if let Some(error) = message["error"].as_str() {
+            self.message = format!("couldn't get {profile}'s friends: {error}");
+            return;
+        }
+        let (options, picks) = Self::friend_options(message);
+        if picks.is_empty() {
+            self.message = format!("nobody on {profile}'s friends list is in a game right now");
+        } else if self.prompt.is_none() {
+            self.menu(Action::FriendLaunch(profile.to_string(), picks), "join which friend?", options);
+        }
+    }
+
+    fn fetch_friends(&mut self, profile: String) {
+        let Some(events) = self.events.clone() else { return };
+        self.message = format!("asking roblox who's online for {profile}…");
+        thread::spawn(move || {
+            let reply = friends::online(&profile).unwrap_or_else(|error| json!({"error": error}));
+            let _ = events.send((PathBuf::from(format!("friends:{profile}")), Some(reply)));
+        });
+    }
+
+    fn track(&mut self, index: usize, message: &Value) {
+        let now = history::now();
+        let client = &mut self.clients[index];
+        let place = message["placeId"].as_str().map(str::to_string);
+        let name = message["name"].as_str().unwrap_or("").to_string();
+        match (client.playing.as_mut(), &place) {
+            (Some(current), Some(id)) if current.place == *id => {
+                if !name.is_empty() {
+                    current.name = name;
+                }
+            }
+            _ => {
+                if let Some(done) = client.playing.take() {
+                    history::record(&done.place, &done.name, &client.profile, done.start, now);
+                }
+                client.playing = place.map(|place| Playing { place, name, start: now });
+            }
+        }
+        self.history = history::load();
     }
 
     fn launch_menu(&mut self, profile: String) {
@@ -330,6 +399,8 @@ impl App {
         }
         options.push("home, no target".to_string());
         picks.push(Pick::Home);
+        options.push("join a friend online…".to_string());
+        picks.push(Pick::Friends);
         options.push("pick a place id…".to_string());
         picks.push(Pick::Custom);
         let label = format!("how should {profile} start?");
@@ -420,7 +491,7 @@ impl App {
                 fs::OpenOptions::new().write(true).create_new(true).open(&path)?;
                 let name = path.strip_prefix(&self.folder).map_or(value, |p| p.to_string_lossy().into_owned());
                 self.editor = Some(Editor::open(path, name.clone(), Some(name), false)?);
-                self.message = "ctrl+s to save, esc to leave".into();
+                self.message = "ctrl+o to save, ctrl+x to leave".into();
             }
             Action::Rename(old) => {
                 let target = self.script_path(&value)?;
@@ -455,7 +526,7 @@ impl App {
                 let mut editor = Editor::open(path, name, None, false)?;
                 editor.autoexec = true;
                 self.editor = Some(editor);
-                self.message = "ctrl+s to save, esc to leave".into();
+                self.message = "ctrl+o to save, ctrl+x to leave".into();
             }
             Action::DeleteAutoexec(name) => {
                 if value == "y" {
@@ -487,6 +558,20 @@ impl App {
                     self.message = format!("{name} runs on {} {notes}", chosen.join(", "));
                 }
             }
+            Action::Find => {
+                let found = self.editor.as_mut().is_some_and(|editor| editor.find(&value));
+                self.message = if found { "found it".into() } else { "couldn't find that".into() };
+            }
+            Action::PlayWith(place) => {
+                if let Some(profile) = self.profiles.get(value.parse::<usize>().unwrap_or(usize::MAX)).cloned() {
+                    self.launch(&profile, &place, "")?;
+                }
+            }
+            Action::FriendLaunch(profile, picks) => {
+                if let Some((place, job, _)) = picks.get(value.parse::<usize>().unwrap_or(usize::MAX)) {
+                    self.launch(&profile, place, job)?;
+                }
+            }
             Action::ClearTarget => {
                 if value == "y" {
                     self.target = Target::default();
@@ -516,6 +601,7 @@ impl App {
                     let target = self.target.clone();
                     self.launch(&profile, &target.place, &target.job)?
                 }
+                Some(Pick::Friends) => self.fetch_friends(profile),
                 Some(Pick::Custom) => self.ask(Action::CustomPlace(profile), "place id to join:", "", false),
                 _ => self.launch(&profile, "", "")?,
             },
@@ -544,6 +630,7 @@ impl App {
             Action::Discard => {
                 if value == "y" {
                     self.editor = None;
+                    self.full = false;
                 }
             }
         }
@@ -624,11 +711,14 @@ impl App {
                 }
                 self.refresh();
             }
+            Act::Search => self.ask(Action::Find, "search for:", "", false),
+            Act::Full => self.full = !self.full,
             Act::Leave => {
                 if editor.dirty {
                     self.ask(Action::Discard, "leave without saving?", "", true);
                 } else {
                     self.editor = None;
+                    self.full = false;
                     self.message = "back to your list".into();
                 }
             }
@@ -652,13 +742,22 @@ impl App {
             self.typing_in_editor(key)?;
             return Ok(true);
         }
+        if key == "\x1b" {
+            if self.help {
+                self.help = false;
+            } else if !self.filter.is_empty() {
+                self.filter.clear();
+                self.clamp();
+            }
+            return Ok(true);
+        }
         let name = self.picked(self.tab);
         match (key, self.tab) {
             ("q", _) => return Ok(false),
             ("?", _) => self.help = !self.help,
-            ("1" | "2" | "3" | "4" | "5" | "6", _) => self.tab = key.parse::<usize>().unwrap_or(1) - 1,
-            ("\x1b[C" | "\t", _) => self.tab = (self.tab + 1) % 6,
-            ("\x1b[D", _) => self.tab = (self.tab + 5) % 6,
+            ("1" | "2" | "3" | "4" | "5" | "6" | "7", _) => self.tab = key.parse::<usize>().unwrap_or(1) - 1,
+            ("\x1b[C" | "\t", _) => self.tab = (self.tab + 1) % 7,
+            ("\x1b[D", _) => self.tab = (self.tab + 6) % 7,
             ("\x1b[A" | "k", 1) => self.cursor[1] += 1,
             ("\x1b[B" | "j", 1) => self.cursor[1] = self.cursor[1].saturating_sub(1),
             ("\x1b[A" | "k", tab) => self.cursor[tab] = self.cursor[tab].saturating_sub(1),
@@ -668,7 +767,7 @@ impl App {
             ("\r" | "e", 0) => if let Some(name) = name {
                 let path = self.script_path(&name)?;
                 self.editor = Some(Editor::open(path, name.clone(), Some(name), false)?);
-                self.message = "ctrl+s to save, esc to leave".into();
+                self.message = "ctrl+o to save, ctrl+x to leave".into();
             },
             ("E", 0) => if let Some(name) = name {
                 let path = self.script_path(&name)?;
@@ -724,12 +823,17 @@ impl App {
                 let mut editor = Editor::open(autoexec::path_of(script), script.name.clone(), None, false)?;
                 editor.autoexec = true;
                 self.editor = Some(editor);
-                self.message = "ctrl+s to save, esc to leave".into();
+                self.message = "ctrl+o to save, ctrl+x to leave".into();
             },
             ("n", 4) => self.ask(Action::NewAutoexec, "name your autoexec script:", "", false),
             ("s", 4) => if let Some(name) = name { self.menu(Action::Scope(name), "where should it run?", vec!["every profile".into(), "only some profiles…".into()]) },
             ("d", 4) => if let Some(name) = name { self.ask(Action::DeleteAutoexec(name.clone()), &format!("delete {name} for good?"), "", true) },
-            ("\r", 5) => {
+            ("\r", 5) => if let Some(game) = self.history.iter().find(|g| Some(history::label(g)) == name) {
+                let (place, label) = (game.place.clone(), history::label(game));
+                let options = self.profiles.clone();
+                self.menu(Action::PlayWith(place), &format!("start {label} with:"), options);
+            },
+            ("\r", 6) => {
                 self.theme = THEMES.iter().position(|t| Some(t.name.to_string()) == name).unwrap_or(0);
                 settings::write("TUI", "theme", THEMES[self.theme].name)?;
                 self.message = format!("switched to {}", THEMES[self.theme].name);

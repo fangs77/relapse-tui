@@ -5,8 +5,8 @@ use std::{fs, io::Write};
 const MARGIN: usize = 3;
 const GUTTER: usize = 2;
 
-const HELP: [&str; 15] = [
-    "1-5 or ←→    hop between tabs",
+const HELP: [&str; 18] = [
+    "1-7 or ←→    hop between tabs",
     "↑↓ or j k    move around",
     "/            search the list (blank resets it)",
     "R            reload scripts and profiles",
@@ -18,21 +18,25 @@ const HELP: [&str; 15] = [
     "profiles  enter picks how it starts, t sets a place id target, u unsets it, n r d o g",
     "autoexec  enter edits, n new, s picks where it runs (everywhere or chosen profiles)",
     "output    ↑↓ scroll, c wipes it, s saves it to a file",
-    "editor    ctrl+s saves, ctrl+r saves and runs, esc backs out",
+    "editor    like nano: ctrl+o saves, ctrl+x leaves, ctrl+k cuts a line, ctrl+u pastes, ctrl+w searches",
+    "          ctrl+r saves and runs, ctrl+t goes full screen, ctrl+a and ctrl+e jump to the line ends",
+    "history   enter starts that game with any profile, playtime is counted while you play",
+    "esc       closes help, clears a search, backs you out of things",
     "",
     "nothing runs until a client says it's ready",
 ];
 
-const HINTS: [&[(&str, &str)]; 6] = [
+const HINTS: [&[(&str, &str)]; 7] = [
     &[("↵", "edit"), ("x", "run"), ("n", "new"), ("r", "rename"), ("c", "copy"), ("d", "delete"), ("f", "folder"), ("shift+e", "external")],
     &[("↑↓", "scroll"), ("c", "clear"), ("s", "save")],
     &[("space", "select"), ("a", "all"), ("t", "join target"), ("f", "friends")],
     &[("↵", "launch"), ("n", "new"), ("r", "rename"), ("d", "delete"), ("t", "target"), ("u", "unset"), ("o", "overrides"), ("g", "global")],
     &[("↵", "edit"), ("n", "new"), ("s", "where it runs"), ("d", "delete")],
+    &[("↵", "start it")],
     &[("↵", "apply")],
 ];
 
-const EDITING: &[(&str, &str)] = &[("^s", "save"), ("^r", "save + run"), ("esc", "back"), ("tab", "indent")];
+const EDITING: &[(&str, &str)] = &[("^o", "save"), ("^x", "exit"), ("^k", "cut"), ("^u", "paste"), ("^w", "search"), ("^r", "save + run"), ("^t", "full screen")];
 
 struct Row(String, bool);
 
@@ -154,7 +158,7 @@ fn listing(app: &App, theme: &Theme, items: &[String], inner: usize, height: usi
         let text = match app.tab {
             2 => format!("{} {}", if app.clients.get(i).is_some_and(|c| c.selected) { "●" } else { "○" }, item),
             4 => format!("{} {item}", if app.autoexec.get(i).is_some_and(|s| s.scope.is_none()) { "●" } else { "○" }),
-            5 => format!("{} {item}", if THEMES[app.theme].name == item { "●" } else { "○" }),
+            6 => format!("{} {item}", if THEMES[app.theme].name == item { "●" } else { "○" }),
             _ => item.clone(),
         };
         let active = i == cursor;
@@ -177,6 +181,16 @@ fn details(app: &App, theme: &Theme, picked: &str, inner: usize, height: usize) 
             None => vec![row("", theme.muted, "nothing running right now", |t| paint(theme.muted, t), inner)],
         },
         3 => app.infos.get(picked).cloned().unwrap_or_default().into_iter().chain([format!("join       {}", app.target_text())]).map(labelled).collect(),
+        5 => match app.history.iter().find(|g| crate::history::label(g) == picked) {
+            Some(game) => {
+                let mut lines = vec![format!("place      {}", game.place), format!("last       {}", crate::history::ago(game.last)), format!("playtime   {}", crate::history::span(game.total)), format!("sessions   {}", game.sessions), String::new()];
+                let mut who = game.by_profile.clone();
+                who.sort_by(|a, b| b.1.cmp(&a.1));
+                lines.extend(who.iter().map(|(name, secs)| format!("{:<11}{}", name.chars().take(10).collect::<String>(), crate::history::span(*secs))));
+                lines.into_iter().map(labelled).collect()
+            }
+            None => Vec::new(),
+        },
         4 => match app.autoexec.get(app.cursor[4]) {
             Some(script) => [format!("runs on    {}", crate::autoexec::describe(script)), format!("file       {}", crate::autoexec::path_of(script).display()), String::new()].into_iter().map(labelled).chain(fs::read_to_string(crate::autoexec::path_of(script)).unwrap_or_default().lines().take(height.saturating_sub(3)).enumerate().map(|(i, line)| row(&format!("{:>4}  ", i + 1), theme.faint, line, |t| paint(theme.text, t), inner))).collect(),
             None => Vec::new(),
@@ -213,7 +227,7 @@ pub fn draw(app: &mut App) {
         let rows = if rows.is_empty() { vec![row("", theme.muted, "quiet so far", |t| paint(theme.muted, t), width - 4)] } else { rows };
         screen.extend(boxed(theme, &title, &rows, width, height, true));
     } else {
-        let narrow = width < 70;
+        let narrow = width < 70 || (app.editor.is_some() && app.full);
         let side = if narrow { width } else { 24.max(36.min(width * 28 / 100)) };
         let main = if narrow { width } else { width - side - GUTTER };
         let picked = items.get(cursor).cloned().unwrap_or_default();

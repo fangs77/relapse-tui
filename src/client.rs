@@ -10,6 +10,12 @@ pub struct Place {
     pub name: String,
 }
 
+pub struct Playing {
+    pub place: String,
+    pub name: String,
+    pub start: u64,
+}
+
 pub struct Client {
     pub socket: PathBuf,
     pub profile: String,
@@ -17,6 +23,7 @@ pub struct Client {
     pub ready: bool,
     pub selected: bool,
     pub place: Option<Place>,
+    pub playing: Option<Playing>,
     pub user: String,
     pub display: String,
     pub requests: Option<Sender<Value>>,
@@ -120,6 +127,7 @@ impl Client {
             ready: false,
             selected: false,
             place: None,
+            playing: None,
             user: String::new(),
             display: String::new(),
             requests: None,

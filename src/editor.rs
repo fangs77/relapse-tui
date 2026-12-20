@@ -6,6 +6,8 @@ pub enum Act {
     Save,
     Run,
     Leave,
+    Search,
+    Full,
 }
 
 pub struct Editor {
@@ -16,6 +18,7 @@ pub struct Editor {
     pub dirty: bool,
     pub target: Option<String>,
     pub autoexec: bool,
+    clip: Option<String>,
     crlf: bool,
     lines: Vec<String>,
     row: usize,
@@ -39,7 +42,7 @@ impl Editor {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "too big to edit here, hit shift+e"));
         }
         let lines = text.split('\n').map(|line| line.trim_end_matches('\r').to_string()).collect();
-        Ok(Editor { path, title, script, json, dirty: false, target: None, autoexec: false, crlf: text.contains("\r\n"), lines, row: 0, col: 0, top: 0, left: 0 })
+        Ok(Editor { path, title, script, json, dirty: false, target: None, autoexec: false, clip: None, crlf: text.contains("\r\n"), lines, row: 0, col: 0, top: 0, left: 0 })
     }
 
     pub fn save(&mut self) -> io::Result<()> {
@@ -63,7 +66,29 @@ impl Editor {
         let last = self.lines.len() - 1;
         let len = self.lines[self.row].chars().count();
         match key {
-            "\x13" => return Act::Save,
+            "\x13" | "\x0f" => return Act::Save,
+            "\x17" => return Act::Search,
+            "\x14" | "\x1b[23~" => return Act::Full,
+            "\x18" => return Act::Leave,
+            "\x01" => self.col = 0,
+            "\x05" => self.col = len,
+            "\x19" => self.row = self.row.saturating_sub(20),
+            "\x16" => self.row = (self.row + 20).min(last),
+            "\x0b" => {
+                self.clip = Some(self.lines.remove(self.row));
+                if self.lines.is_empty() {
+                    self.lines.push(String::new());
+                }
+                self.row = self.row.min(self.lines.len() - 1);
+                self.dirty = true;
+            }
+            "\x15" => {
+                if let Some(text) = self.clip.clone() {
+                    self.lines.insert(self.row, text);
+                    self.row += 1;
+                    self.dirty = true;
+                }
+            }
             "\x12" if self.script.is_some() => return Act::Run,
             "\x1b" => return Act::Leave,
             "\x1b[A" => self.row = self.row.saturating_sub(1),
@@ -120,6 +145,22 @@ impl Editor {
         }
         self.col = self.col.min(self.lines[self.row].chars().count());
         Act::Idle
+    }
+
+    pub fn find(&mut self, needle: &str) -> bool {
+        let needle = needle.to_lowercase();
+        let total = self.lines.len();
+        for step in 0..=total {
+            let row = (self.row + step) % total;
+            let line = self.lines[row].to_lowercase();
+            let from = if step == 0 { line.char_indices().nth(self.col + 1).map_or(line.len(), |(i, _)| i) } else { 0 };
+            if let Some(found) = line.get(from..).and_then(|rest| rest.find(&needle)) {
+                self.row = row;
+                self.col = line[..from + found].chars().count();
+                return true;
+            }
+        }
+        false
     }
 
     pub fn render(&mut self, width: usize, height: usize, number: &str, text: &str, cursor: &str) -> Vec<String> {

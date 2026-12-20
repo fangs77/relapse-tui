@@ -14,7 +14,7 @@ pub struct Theme {
     pub marks: &'static [&'static str],
 }
 
-pub const THEMES: [Theme; 4] = [
+pub const THEMES: [Theme; 6] = [
     Theme {
         name: "relapse",
         title: ("relapse", " tui"),
@@ -74,6 +74,36 @@ pub const THEMES: [Theme; 4] = [
         tint: "132;214;89",
         third: "11;140;80",
         marks: &["   wvwvvv   ", " wvvvwwwvvvw", " aaaa   wvvw", "aaaaaaaaaaaa", "aaaaaaaaaaa ", "    aaaaaaa "],
+    },
+    Theme {
+        name: "sober",
+        title: ("sober", ""),
+        art: &["  ███▄▄▄▄   ", " ▄██████████", " ▄█▀▀▀▀████▀", "▄███▄▄▄▄▄█▀ ", "██████████▀ ", "   ▀▀▀▀███  "],
+        bright: "228;246;232",
+        text: "196;218;204",
+        muted: "120;158;134",
+        faint: "50;82;62",
+        accent: "67;179;101",
+        band: "16;38;26",
+        ink: "8;30;18",
+        tint: "131;215;91",
+        third: "131;215;91",
+        marks: &["  vvvvvvv   ", " avvvvvvvvvv", " aaaavvaavvv", "aaaaaaaaaaa ", "aaaaaaaaaaa ", "   aaaaaaa  "],
+    },
+    Theme {
+        name: "voltdtc",
+        title: ("volt", "dtc"),
+        art: &["        █", "   ▄▄ ▄█▀", "  █████▀ ", " ▄█████  ", " █▀ ▀▀   ", "█        "],
+        bright: "246;247;236",
+        text: "214;216;204",
+        muted: "140;142;128",
+        faint: "74;76;64",
+        accent: "227;245;60",
+        band: "30;32;18",
+        ink: "18;20;6",
+        tint: "227;245;60",
+        third: "227;245;60",
+        marks: &[],
     },
 ];
 

@@ -3,6 +3,8 @@ mod autoexec;
 mod config;
 mod client;
 mod editor;
+mod friends;
+mod history;
 mod settings;
 mod term;
 mod theme;
