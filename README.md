@@ -11,4 +11,8 @@ cd relapse-tui
 chmod +x launch.sh
 ./launch.sh
 ```
-then just use ./launch.sh to start it
+then just use the following cmd to start it
+
+```sh
+./launch.sh
+```
