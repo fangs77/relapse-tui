@@ -5,35 +5,34 @@ use std::{fs, io::Write};
 const MARGIN: usize = 3;
 const GUTTER: usize = 2;
 
-const HELP: [&str; 19] = [
-    "1-8 or ←→    hop between tabs",
-    "↑↓ or j k    move around",
-    "/            search the list (blank resets it)",
-    "R            reload scripts and profiles",
-    "q            get out",
-    "v            save a private server link, shift+v forgets one",
+const HELP: [&str; 18] = [
+    "1-8 ←→       switch tabs",
+    "↑↓ j k       move",
+    "/            search (blank resets)",
+    "R            reload",
+    "q            quit",
+    "esc          close, clear search, go back",
     "",
-    "scripts   enter edits right here, x fires it off, shift+e uses your own editor",
-    "          n new, r rename, c copy, d bin it, f switch folder",
-    "clients   space ticks one, a all, t join target, f friends, x closes it. cpu and ram show for each",
-    "profiles  enter picks how it starts, a adds accounts from cookies, t sets a place id target, u unsets it",
-    "autoexec  a adds one of your scripts, enter edits, n new, s picks where it runs, d delete",
-    "logs      ↑↓ picks a profile, pgup/pgdn or shift+↑↓ scroll its live log, l level, / search, s save",
-    "editor    like nano: ctrl+s saves, ctrl+x leaves, ctrl+k cuts a line, ctrl+u pastes, ctrl+w searches",
-    "          shift+arrows select, ctrl+a all, ctrl+backspace word, ctrl+z undo, ctrl+l empties, ctrl+t full",
-    "history   enter starts that game with any profile, playtime is counted while you play",
-    "esc       closes help, clears a search, backs you out of things",
-    "",
-    "nothing runs until a client says it's ready",
+    "scripts      enter edit, x run, n new, r rename, c copy, d delete, a to autoexec, f folder, shift+e external",
+    "clients      space tick, a all, t join target, f friends, u unset, x close",
+    "profiles     enter start, n new, a add account, r rename, d delete, t target, u unset",
+    "             P launcher, o overrides, g global, v save server, V delete server",
+    "             i save game, I delete game",
+    "autoexec     a add script, enter edit, n new, s where it runs, d delete",
+    "logs         ↑↓ profile, ↵ to scroll with ↑↓, l level, / search, c clear, s save",
+    "scrolling    mouse wheel, or space to move into the right pane, esc to come back",
+    "history      enter start",
+    "editor       ^s save, ^x exit, ^a all, ^c copy, ^k cut, ^u paste, ^z undo, ^l empty",
+    "             ^w search, ^t full screen, ^r save and run, shift+arrows select, ^backspace word",
 ];
 
 const HINTS: [&[(&str, &str)]; 8] = [
-    &[("↵", "edit"), ("x", "run"), ("n", "new"), ("r", "rename"), ("c", "copy"), ("d", "delete"), ("a", "to autoexec"), ("f", "folder"), ("shift+e", "external")],
-    &[("↑↓", "profile"), ("pgup/dn", "scroll"), ("l", "level"), ("c", "clear"), ("s", "save")],
-    &[("space", "select"), ("a", "all"), ("t", "join target"), ("f", "friends"), ("x", "kill")],
-    &[("↵", "launch"), ("n", "new"), ("a", "add account"), ("r", "rename"), ("d", "delete"), ("t", "target"), ("u", "unset"), ("P", "launcher"), ("o", "overrides"), ("g", "global")],
-    &[("↵", "edit"), ("a", "add a script"), ("n", "new"), ("s", "where it runs"), ("d", "delete")],
-    &[("↵", "start it")],
+    &[("↵", "edit"), ("x", "run"), ("n", "new"), ("r", "rename"), ("c", "copy"), ("d", "delete"), ("a", "to autoexec"), ("f", "folder"), ("shift+e", "external"), ("space", "scroll preview"), ("/", "filter"), ("v", "save server"), ("i", "save game")],
+    &[("↑↓", "profile"), ("↵", "scroll"), ("l", "level"), ("/", "search"), ("c", "clear"), ("s", "save")],
+    &[("space", "select"), ("a", "all"), ("t", "join target"), ("f", "friends"), ("u", "unset target"), ("x", "kill")],
+    &[("↵", "start"), ("n", "new"), ("a", "add account"), ("r", "rename"), ("d", "delete"), ("t", "target"), ("u", "unset"), ("P", "launcher"), ("o", "overrides"), ("g", "global"), ("/", "filter"), ("v", "save server"), ("V", "delete server"), ("i", "save game"), ("I", "delete game")],
+    &[("↵", "edit"), ("a", "add script"), ("n", "new"), ("s", "where it runs"), ("d", "delete"), ("space", "scroll preview"), ("/", "filter")],
+    &[("↵", "start"), ("/", "filter")],
     &[("↵", "apply")],
     &[("↵", "change")],
 ];
@@ -276,7 +275,7 @@ pub fn draw(app: &mut App) {
     let theme = &THEMES[app.theme];
     let (columns, lines) = crate::term::size();
     let width = columns - MARGIN * 2;
-    let height = lines - emblem(theme, app.options.icon).len() - 7;
+    let height = lines - emblem(theme, app.options.icon).len() - 8;
     let items = app.visible(app.tab);
     let cursor = app.cursor[app.tab];
     let title = if app.filter.is_empty() { TABS[app.tab].to_string() } else { format!("{} · /{}", TABS[app.tab], app.filter) };
@@ -294,37 +293,51 @@ pub fn draw(app: &mut App) {
         let side = if narrow { width } else { 24.max(36.min(width * 28 / 100)) };
         let main = if narrow { width } else { width - side - GUTTER };
         let picked = items.get(cursor).cloned().unwrap_or_default();
-        let list_rows = if items.is_empty() { vec![row("", theme.muted, "nothing here", |t| paint(theme.muted, t), side - 4)] } else { listing(app, theme, &items, side - 4, height) };
-        let left = boxed(theme, &title, &list_rows, side, height, app.editor.is_none());
+        let list_rows = if items.is_empty() { vec![row("", theme.muted, "empty", |t| paint(theme.muted, t), side - 4)] } else { listing(app, theme, &items, side - 4, height) };
+        let left = boxed(theme, &title, &list_rows, side, height, app.editor.is_none() && !app.focus);
+        let total = match app.tab {
+            0 => fs::read_to_string(app.folder.join(&picked)).map_or(0, |t| t.lines().count()),
+            1 => app.log_lines(&picked).len(),
+            4 => app.autoexec.get(cursor).and_then(|s| fs::read_to_string(crate::autoexec::path_of(s)).ok()).map_or(0, |t| t.lines().count() + 3),
+            _ => 0,
+        };
+        app.scroll = app.scroll.min(total.saturating_sub(height));
         let right = if let Some(editor) = app.editor.as_mut() {
             let cursor_style = format!("\x1b[48;2;{}m\x1b[38;2;{}m", theme.accent, theme.ink);
             let rows: Vec<Row> = editor.render(main - 4, height, theme.faint, theme.text, &cursor_style, app.options.highlight).into_iter().map(|l| Row(l, false)).collect();
             boxed(theme, &format!("{}{}", editor.title, if editor.dirty { " ●" } else { "" }), &rows, main, height, true)
         } else {
-            let rows = if picked.is_empty() { vec![row("", theme.muted, "nothing to show yet", |t| paint(theme.muted, t), main - 4)] } else { details(app, theme, &picked, main - 4, height) };
+            let rows = if picked.is_empty() { vec![row("", theme.muted, "", |t| paint(theme.muted, t), main - 4)] } else { details(app, theme, &picked, main - 4, height) };
             let heading = match app.tab {
                 1 if app.scroll == 0 => format!("{picked} · live"),
                 1 => format!("{picked} · scrolled back {}", app.scroll),
                 _ => picked.clone(),
             };
-            boxed(theme, if picked.is_empty() { "preview" } else { &heading }, &rows, main, height, false)
+            boxed(theme, if picked.is_empty() { "preview" } else { &heading }, &rows, main, height, app.focus)
         };
         if narrow {
-            screen.extend(if app.editor.is_some() { right } else { left });
+            screen.extend(if app.editor.is_some() || app.focus { right } else { left });
         } else {
             screen.extend(left.iter().zip(right).map(|(a, b)| format!("{a}{}{b}", " ".repeat(GUTTER))));
         }
     }
     screen.push(String::new());
     screen.push(paint(theme.muted, &fit(&app.message, width)));
-    let mut used = 0;
-    let base: [(&str, &str); 4] = [("?", "help"), ("q", "quit"), ("←→", "tabs"), ("v", "save server")];
-    let hints = if app.editor.is_some() { EDITING.to_vec() } else { HINTS[app.tab].to_vec() };
-    let keys: Vec<String> = base.iter().chain(hints.iter()).chain([("/", "filter")].iter()).filter_map(|(key, action)| {
-        used += key.chars().count() + action.chars().count() + 4;
-        (used <= width).then(|| format!("{} {}", bold(&paint(theme.accent, key)), paint(theme.muted, action)))
-    }).collect();
-    screen.push(keys.join("    "));
+    let runnable = app.editor.as_ref().is_some_and(|e| e.script.is_some());
+    let hints: Vec<(&str, &str)> = if app.editor.is_some() { EDITING.iter().filter(|h| h.0 != "^r" || runnable).copied().collect() } else { HINTS[app.tab].to_vec() };
+    let mut footer = [Vec::new(), Vec::new()];
+    let (mut row_at, mut used) = (0, 0);
+    for (key, action) in [("?", "help"), ("q", "quit"), ("←→", "tabs")].iter().chain(hints.iter()) {
+        let size = key.chars().count() + action.chars().count() + 4;
+        if used + size > width + 3 {
+            (row_at, used) = (row_at + 1, 0);
+        }
+        if row_at < 2 {
+            footer[row_at].push(format!("{} {}", bold(&paint(theme.accent, key)), paint(theme.muted, action)));
+            used += size;
+        }
+    }
+    screen.extend(footer.iter().map(|keys| keys.join("   ")));
     let margin = " ".repeat(MARGIN);
     let body: Vec<String> = screen.iter().map(|line| format!("{margin}{line}\x1b[K")).collect();
     print!("\x1b[H{}\x1b[J", body.join("\r\n"));

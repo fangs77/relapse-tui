@@ -21,12 +21,12 @@ impl Term {
             libc::cfmakeraw(&mut raw);
             libc::tcsetattr(0, libc::TCSANOW, &raw);
         }
-        print!("\x1b[?1049h\x1b[?25l\x1b[?2004h");
+        print!("\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1006h");
         let _ = io::stdout().flush();
     }
 
     pub fn leave(&self) {
-        print!("\x1b[?2004l\x1b[?25h\x1b[?1049l");
+        print!("\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[?25h\x1b[?1049l");
         let _ = io::stdout().flush();
         unsafe { libc::tcsetattr(0, libc::TCSANOW, &self.0) };
     }

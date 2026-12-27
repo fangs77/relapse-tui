@@ -2,27 +2,13 @@
 
 lightweight terminal ui for relapse executor (props to joseph & epries for making it)
 
-## build & run it
+## how to >>
 
 ```sh
+git clone https://github.com/fangs77/relapse-tui.git
+
 cd relapse-tui
-cargo run --release
+chmod +x launch.sh
+./launch.sh
 ```
-
-always use `--release` to start it up
-
-## put it on your path
-
-```sh
-sudo cp target/release/relapse-tui /usr/local/bin/
-relapse-tui
-```
-
-## don't want to compile
-
-grab the prebuilt `relapse-tui-linux.zip` then:
-
-```sh
-chmod +x relapse-tui
-./relapse-tui
-```
+then just use ./launch.sh to start it

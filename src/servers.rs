@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 
-fn cookie(profile: &str) -> String {
+pub fn cookie(profile: &str) -> String {
     let Ok(info) = config::resolve(Some(profile)) else { return String::new() };
     let text = fs::read_to_string(PathBuf::from(info.data_dir).join("state/app/data/sober/cookies")).unwrap_or_default();
     let value = text.split(';').map(str::trim).find_map(|p| p.strip_prefix(".ROBLOSECURITY=")).map_or_else(|| text.trim().to_string(), str::to_string);
@@ -18,9 +18,10 @@ fn ping(server: &Value) -> String {
 
 pub fn list(profile: &str, place: &str, private: bool) -> Result<Value, String> {
     let saved: Vec<Value> = if private { links::load().into_iter().filter(|s| s.place == place).map(|s| json!({"label": format!("★ saved · {}", s.name), "job": s.job})).collect() } else { Vec::new() };
+    let remove = (!saved.is_empty()).then(|| json!({"label": "✕ delete a saved server…", "job": "delete:"}));
     match fetch_list(profile, place, private) {
-        Ok(found) => Ok(json!({"place": place, "private": private, "servers": saved.into_iter().chain(found).collect::<Vec<_>>()})),
-        Err(_) if !saved.is_empty() => Ok(json!({"place": place, "private": private, "servers": saved})),
+        Ok(found) => Ok(json!({"place": place, "private": private, "servers": saved.into_iter().chain(found).chain(remove).collect::<Vec<_>>()})),
+        Err(_) if !saved.is_empty() => Ok(json!({"place": place, "private": private, "servers": saved.into_iter().chain(remove).collect::<Vec<_>>()})),
         Err(error) => Err(error),
     }
 }

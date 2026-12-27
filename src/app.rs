@@ -52,11 +52,11 @@ impl Options {
     pub fn rows(&self) -> [(&'static str, String, &'static str); 5] {
         let on = |flag: bool| if flag { "on".to_string() } else { "off".to_string() };
         [
-            ("editor", self.editor.clone(), "custom is built in. nano, vim and neovim are the ones installed on this pc, with your own config"),
-            ("syntax highlighting", on(self.highlight), "colors lua code in previews and the custom editor"),
-            ("header icon", on(self.icon), "the theme art at the top. off gives the lists more room"),
-            ("cpu and ram in list", on(self.usage), "usage next to each client. the details pane always shows it"),
-            ("status messages", if self.timeout == 0 { "stay".into() } else { format!("{}s", self.timeout) }, "how long the message line lasts"),
+            ("editor", self.editor.clone(), "nano, vim and neovim use your own config"),
+            ("syntax highlighting", on(self.highlight), "color lua code"),
+            ("header icon", on(self.icon), "theme art at the top"),
+            ("cpu and ram in list", on(self.usage), "usage next to each client"),
+            ("status messages", if self.timeout == 0 { "stay".into() } else { format!("{}s", self.timeout) }, "how long messages stay"),
         ]
     }
 }
@@ -124,6 +124,9 @@ enum Action {
     Server(String, String, Vec<String>),
     LauncherPath,
     SaveLink,
+    SaveGame,
+    ForgetGame,
+    GamePick(String, Vec<String>),
     SaveLinkPlace(String),
     SaveLinkName(String, String),
     ForgetLink,
@@ -160,6 +163,7 @@ pub struct App {
     pub logs: Vec<Line>,
     pub log_level: usize,
     pub scroll: usize,
+    pub focus: bool,
     watched: u64,
     last_poll: Option<Instant>,
     pub message: String,
@@ -194,7 +198,7 @@ impl App {
         fs::create_dir_all(&folder)?;
         let saved = settings::read("TUI", "theme").or_else(|| settings::read("CLI", "theme"));
         let theme = THEMES.iter().position(|t| Some(t.name) == saved.as_deref()).unwrap_or(0);
-        let mut app = App { tab: 0, cursor: [0; 8], options: Options::load(), help: false, theme, folder, scripts: vec![], profiles: vec![], autoexec: vec![], history: vec![], last_sample: None, full: false, events: None, clients: vec![], logs: vec![], log_level: 0, scroll: 0, watched: 0, last_poll: None, message: "hey, hit ? if you're lost".into(), filter: String::new(), target: settings::join_target(), editor: None, infos: HashMap::new(), failed: HashSet::new(), prompt: None };
+        let mut app = App { tab: 0, cursor: [0; 8], options: Options::load(), help: false, theme, folder, scripts: vec![], profiles: vec![], autoexec: vec![], history: vec![], last_sample: None, full: false, events: None, clients: vec![], logs: vec![], log_level: 0, scroll: 0, focus: false, watched: 0, last_poll: None, message: String::new(), filter: String::new(), target: settings::join_target(), editor: None, infos: HashMap::new(), failed: HashSet::new(), prompt: None };
         app.refresh();
         app.logs = logs::load(&app.profiles);
         Ok(app)
@@ -318,7 +322,7 @@ impl App {
                     client.selected = !self.clients.iter().any(|other| other.selected);
                     let name = client.profile.clone();
                     self.log("info", &name, "connected");
-                    self.message = format!("{name} is up, pick it in clients");
+                    self.message = format!("{name} connected");
                     self.failed.remove(&path);
                     self.clients.push(client);
                     let last = self.clients.len() - 1;
@@ -409,7 +413,7 @@ impl App {
             } else if self.prompt.is_none() {
                 let pick = |key: &str| entries.iter().map(|e| e[key].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
                 let place = message["place"].as_str().unwrap_or("").to_string();
-                self.menu(Action::Server(profile.to_string(), place, pick("job")), "pick a server (players, ping):", pick("label"));
+                self.menu(Action::Server(profile.to_string(), place, pick("job")), "pick a server", pick("label"));
             }
             return;
         }
@@ -522,6 +526,8 @@ impl App {
         let mut command = Command::new(&launcher);
         command.current_dir(settings::home());
         command.args(["--profile", profile, "--no-launch-ui"]);
+        let resolved = job.strip_prefix("share:").and_then(|code| links::resolve(code, profile).ok());
+        let (place, job) = resolved.as_ref().map_or((place, job), |(p, j)| (p.as_str(), j.as_str()));
         let special = ["access:", "link:", "share:"].iter().find_map(|kind| job.strip_prefix(kind).map(|code| (*kind, code)));
         if special.is_some_and(|(_, code)| code.is_empty() || !code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')) {
             return Err(bad("that server code looks wrong"));
@@ -533,8 +539,8 @@ impl App {
         if !place.is_empty() {
             let uri = match special {
                 Some(("share:", code)) => format!("roblox://navigation/share_links?code={code}&type=Server"),
-                Some(("link:", code)) => format!("roblox://placeId={place}&linkCode={code}"),
-                Some((_, code)) => format!("roblox://placeId={place}&accessCode={code}"),
+                Some(("link:", code)) => format!("roblox://experiences/start?placeId={place}&linkCode={code}"),
+                Some((_, code)) => format!("roblox://experiences/start?placeId={place}&accessCode={code}"),
                 None if job.is_empty() => format!("roblox://placeId={place}"),
                 None => format!("roblox://placeId={place}&gameInstanceId={job}"),
             };
@@ -610,7 +616,7 @@ impl App {
     fn friends_reply(&mut self, index: usize, message: &Value) {
         let (options, picks) = Self::friend_options(message);
         if picks.is_empty() {
-            self.message = if message["failed"] == true { "couldn't read that account's friends".into() } else { "nobody on that friends list is in a game right now".into() };
+            self.message = if message["failed"] == true { "couldn't read that account's friends".into() } else { "no friends in a game".into() };
         } else if self.prompt.is_none() {
             let source = self.clients[index].profile.clone();
             self.menu(Action::Friend(picks, source), "join which friend?", options);
@@ -627,7 +633,7 @@ impl App {
         };
         let found = Self::friend_options(message);
         if message["error"].is_null() && found.1.is_empty() {
-            self.message = format!("nobody on {profile}'s friends list is in a game right now");
+            self.message = "no friends in a game".into();
         }
         if let Some(choice) = choice {
             self.launch_menu(profile.to_string(), found, choice);
@@ -636,7 +642,7 @@ impl App {
 
     fn fetch_friends(&mut self, profile: String) {
         let Some(events) = self.events.clone() else { return };
-        self.message = format!("asking roblox who's online for {profile}…");
+        self.message = "loading friends…".into();
         thread::spawn(move || {
             let reply = friends::online(&profile).unwrap_or_else(|error| json!({"error": error}));
             let _ = events.send((PathBuf::from(format!("friends:{profile}")), Some(reply)));
@@ -674,19 +680,19 @@ impl App {
             options.push(format!("join {}", self.target_text()));
             picks.push(Pick::Target);
         }
-        options.push("home, no target".to_string());
+        options.push("home".to_string());
         picks.push(Pick::Home);
         for (text, (place, job, _)) in friends.0.iter().zip(friends.1.iter()) {
             options.push(format!("friend · {text}"));
             picks.push(Pick::Friend(place.clone(), job.clone()));
         }
-        options.push("pick a place id…".to_string());
+        options.push("place id…".to_string());
         picks.push(Pick::Custom);
         if !self.target.place.is_empty() {
             options.push("clear the join target".to_string());
             picks.push(Pick::Clear);
         }
-        let label = format!("how should {profile} start?");
+        let label = format!("start {profile}");
         self.menu_at(Action::Launch(profile, picks), &label, options, choice);
     }
 
@@ -835,10 +841,20 @@ impl App {
                 self.cursor[1] = 0;
             }
             Action::SaveLink => {
-                let (place, job) = links::parse(&value).ok_or_else(|| bad("that isn't a private server link"))?;
+                let (mut place, mut job) = links::parse(&value).ok_or_else(|| bad("that isn't a private server link"))?;
+                let mut problem = String::new();
+                if let Some(code) = job.strip_prefix("share:") {
+                    match links::resolve(code, "") {
+                        Ok((found, code)) => (place, job) = (Some(found), code),
+                        Err(error) => problem = format!("{error}. "),
+                    }
+                }
                 match place {
-                    Some(place) => self.ask(Action::SaveLinkName(place, job), "name this server:", "", false),
-                    None => self.ask(Action::SaveLinkPlace(job), "which game is it? (place id):", "", false),
+                    Some(place) => {
+                        let name = links::game_name(&place).unwrap_or_default();
+                        self.ask(Action::SaveLinkName(place, job), "name this server:", &name, false)
+                    }
+                    None => self.ask(Action::SaveLinkPlace(job), &format!("{problem}place id:"), "", false),
                 }
             }
             Action::SaveLinkPlace(job) => {
@@ -852,13 +868,45 @@ impl App {
                 links::store(&list)?;
                 self.message = format!("saved {value}, it's under private servers for place {place}");
             }
+            Action::GamePick(profile, places) => {
+                let index = value.parse::<usize>().unwrap_or(usize::MAX);
+                if let Some(place) = places.get(index).cloned() {
+                    let label = links::games().into_iter().find(|g| g.0 == place).map_or_else(|| place.clone(), |g| g.1);
+                    self.menu(Action::PlaceMenu(profile, place), &label, vec!["join game".into(), "browse servers".into(), "private servers".into()]);
+                } else if index == places.len() {
+                    self.ask(Action::CustomPlace(profile), "place id to join:", "", false);
+                } else {
+                    self.forget_games();
+                }
+            }
+            Action::SaveGame => {
+                let place: String = value.split_once("/games/").map_or(value.as_str(), |(_, rest)| rest).chars().take_while(char::is_ascii_digit).collect();
+                if place.is_empty() {
+                    return Err(bad("paste a game link or a place id"));
+                }
+                let name = links::game_name(&place).unwrap_or_else(|| format!("place {place}"));
+                let mut games = links::games();
+                games.retain(|g| g.0 != place);
+                games.push((place, name.clone()));
+                links::store_games(&games)?;
+                self.message = format!("saved {name}");
+            }
+            Action::ForgetGame => {
+                let mut games = links::games();
+                let index = value.parse::<usize>().unwrap_or(usize::MAX);
+                if index < games.len() {
+                    let gone = games.remove(index);
+                    links::store_games(&games)?;
+                    self.message = format!("deleted {}", gone.1);
+                }
+            }
             Action::ForgetLink => {
                 let mut list = links::load();
                 let index = value.parse::<usize>().unwrap_or(usize::MAX);
                 if index < list.len() {
                     let gone = list.remove(index);
                     links::store(&list)?;
-                    self.message = format!("forgot {}", gone.name);
+                    self.message = format!("deleted {}", gone.name);
                 }
             }
             Action::PlaceMenu(profile, place) => match value.as_str() {
@@ -870,7 +918,7 @@ impl App {
                 choice => {
                     let private = choice == "2";
                     let Some(events) = self.events.clone() else { return Ok(()) };
-                    self.message = "asking roblox for servers…".into();
+                    self.message = "loading servers…".into();
                     thread::spawn(move || {
                         let reply = servers::list(&profile, &place, private).unwrap_or_else(|error| json!({"error": error}));
                         let _ = events.send((PathBuf::from(format!("servers:{profile}")), Some(reply)));
@@ -878,8 +926,10 @@ impl App {
                 }
             },
             Action::Server(profile, place, jobs) => {
-                if let Some(job) = jobs.get(value.parse::<usize>().unwrap_or(usize::MAX)) {
-                    self.launch(&profile, &place, job)?;
+                match jobs.get(value.parse::<usize>().unwrap_or(usize::MAX)) {
+                    Some(job) if job == "delete:" => self.forget_menu(),
+                    Some(job) => self.launch(&profile, &place, job)?,
+                    None => {}
                 }
             }
             Action::LauncherPath => {
@@ -904,7 +954,7 @@ impl App {
                 let name = autoexec::add(&self.folder.join(&script)).map_err(|error| bad(&error))?;
                 autoexec::sync(&self.profiles).map_err(|error| bad(&error))?;
                 self.autoexec = autoexec::list(&self.profiles);
-                self.menu(Action::Scope(name), "added. where should it run?", vec!["every profile".into(), "only some profiles…".into()]);
+                self.menu(Action::Scope(name), "where should it run?", vec!["every profile".into(), "only some profiles…".into()]);
             }
             Action::NewAutoexec => {
                 let path = autoexec::create(&value).map_err(|error| bad(&error))?;
@@ -946,7 +996,7 @@ impl App {
             }
             Action::Find => {
                 let found = self.editor.as_mut().is_some_and(|editor| editor.find(&value));
-                self.message = if found { "found it".into() } else { "couldn't find that".into() };
+                self.message = if found { String::new() } else { "couldn't find that".into() };
             }
             Action::PlayWith(place) => {
                 if let Some(profile) = self.profiles.get(value.parse::<usize>().unwrap_or(usize::MAX)).cloned() {
@@ -957,7 +1007,7 @@ impl App {
                 if value == "y" {
                     self.target = Target::default();
                     settings::save_target(&self.target)?;
-                    self.message = "join target cleared, launches go home".into();
+                    self.message = "join target cleared".into();
                 }
             }
             Action::Friend(picks, source) => {
@@ -993,9 +1043,18 @@ impl App {
                 Some(Pick::Clear) => {
                     self.target = Target::default();
                     settings::save_target(&self.target)?;
-                    self.message = "join target cleared, launches go home".into();
+                    self.message = "join target cleared".into();
                 }
-                Some(Pick::Custom) => self.ask(Action::CustomPlace(profile), "place id to join:", "", false),
+                Some(Pick::Custom) => {
+                    let games = links::games();
+                    if games.is_empty() {
+                        self.ask(Action::CustomPlace(profile), "place id to join:", "", false)
+                    } else {
+                        let mut options: Vec<String> = games.iter().map(|g| g.1.clone()).collect();
+                        options.extend(["another place id…".to_string(), "delete a saved game…".to_string()]);
+                        self.menu(Action::GamePick(profile, games.into_iter().map(|g| g.0).collect()), "which game?", options);
+                    }
+                }
                 _ => self.launch(&profile, "", "")?,
             },
             Action::CustomPlace(profile) => {
@@ -1131,6 +1190,58 @@ impl App {
         Ok(running)
     }
 
+    fn forget_games(&mut self) {
+        let options: Vec<String> = links::games().into_iter().map(|g| g.1).collect();
+        if options.is_empty() {
+            self.message = "no saved games".into();
+        } else {
+            self.menu(Action::ForgetGame, "delete which saved game?", options);
+        }
+    }
+
+    fn scroll_by(&mut self, up: bool, step: usize) {
+        self.scroll = if up == (self.tab == 1) { self.scroll + step } else { self.scroll.saturating_sub(step) };
+    }
+
+    fn wheel(&mut self, key: &str) {
+        let mut parts = key.trim_start_matches("\x1b[<").trim_end_matches(['M', 'm']).split(';').filter_map(|p| p.parse::<usize>().ok());
+        let (Some(button), Some(column)) = (parts.next(), parts.next()) else { return };
+        let up = match button {
+            64 => true,
+            65 => false,
+            _ => return,
+        };
+        if let Some(editor) = self.editor.as_mut() {
+            for _ in 0..3 {
+                editor.press(if up { "\x1b[A" } else { "\x1b[B" });
+            }
+        } else if let Some(prompt) = self.prompt.as_mut() {
+            if !prompt.options.is_empty() {
+                prompt.choice = if up { prompt.choice.saturating_sub(1) } else { (prompt.choice + 1).min(prompt.options.len() - 1) };
+            }
+        } else {
+            let width = crate::term::size().0 - 6;
+            let right = if width < 70 { self.focus } else { column > 3 + 24.max(36.min(width * 28 / 100)) };
+            if right {
+                self.scroll_by(up, 3);
+            } else {
+                let tab = self.tab;
+                self.cursor[tab] = if up { self.cursor[tab].saturating_sub(1) } else { self.cursor[tab] + 1 };
+                self.scroll = 0;
+                self.clamp();
+            }
+        }
+    }
+
+    fn forget_menu(&mut self) {
+        let options: Vec<String> = links::load().iter().map(|s| format!("{} · {}", s.name, history::describe(&s.place, "", &self.history))).collect();
+        if options.is_empty() {
+            self.message = "no saved private servers".into();
+        } else {
+            self.menu(Action::ForgetLink, "delete which saved server?", options);
+        }
+    }
+
     fn hand_off(&mut self, term: &Term) -> io::Result<()> {
         if self.options.editor == "custom" {
             return Ok(());
@@ -1157,6 +1268,28 @@ impl App {
     }
 
     fn handle(&mut self, key: &str, term: &Term) -> io::Result<bool> {
+        if key.starts_with("\x1b[<") {
+            self.wheel(key);
+            return Ok(true);
+        }
+        if self.focus && self.editor.is_none() && self.prompt.is_none() {
+            match key {
+                "\x1b[A" | "k" => {
+                    self.scroll_by(true, 1);
+                    return Ok(true);
+                }
+                "\x1b[B" | "j" => {
+                    self.scroll_by(false, 1);
+                    return Ok(true);
+                }
+                "\x1b" | " " | "\r" => {
+                    self.focus = false;
+                    return Ok(true);
+                }
+                "\x1b[C" | "\x1b[D" | "\t" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" => self.focus = false,
+                _ => {}
+            }
+        }
         if key == "\x03" {
             if let Some(editor) = self.editor.as_mut().filter(|e| e.has_selection()) {
                 editor.press(key);
@@ -1209,15 +1342,11 @@ impl App {
                 self.cursor[tab] += 1;
                 self.scroll = 0;
             }
+            (" ", 0 | 1 | 4) | ("\r", 1) => self.focus = true,
+            ("i", _) => self.ask(Action::SaveGame, "game link or place id:", "", false),
+            ("I", _) => self.forget_games(),
             ("v", _) => self.ask(Action::SaveLink, "paste a private server link:", "", false),
-            ("V", _) => {
-                let options: Vec<String> = links::load().iter().map(|s| format!("{} · {}", s.name, history::describe(&s.place, "", &self.history))).collect();
-                if options.is_empty() {
-                    self.message = "no saved private servers".into();
-                } else {
-                    self.menu(Action::ForgetLink, "forget which saved server?", options);
-                }
-            }
+            ("V", _) => self.forget_menu(),
             ("/", _) => self.ask(Action::Filter, "search:", &self.filter.clone(), false),
             ("R", _) => self.refresh(),
             ("\r" | "e", 0) => if let Some(name) = name {
@@ -1260,7 +1389,7 @@ impl App {
             ("a", 2) => self.clients.iter_mut().for_each(|c| c.selected = true),
             ("f", 2) => if let Some(client) = self.clients.get(self.cursor[2]) {
                 let text = match &client.requests {
-                    Some(requests) if requests.send(json!({"op": "friends"})).is_ok() => format!("asking {} who's online…", client.profile),
+                    Some(requests) if requests.send(json!({"op": "friends"})).is_ok() => "loading friends…".to_string(),
                     _ => "that client isn't ready for that yet, give it a moment".to_string(),
                 };
                 self.message = text;
@@ -1273,7 +1402,7 @@ impl App {
                         settings::save_target(&self.target)?;
                         self.message = format!("join target is now {}", Self::game_name(place));
                     }
-                    None => self.message = "that client hasn't reported its game yet, give it a moment".into(),
+                    None => self.message = "game not reported yet".into(),
                 }
             },
             ("\r", 3) => if let Some(name) = name {

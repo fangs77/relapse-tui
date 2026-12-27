@@ -93,7 +93,7 @@ fn recent_file() -> PathBuf {
 
 pub fn recent() -> Vec<(String, String)> {
     let saved: Vec<(String, String)> = fs::read_to_string(recent_file()).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|value| value.as_array().map(|list| list.iter().filter_map(|e| Some((e[0].as_str()?.to_string(), e[1].as_str()?.to_string()))).collect())).unwrap_or_default();
-    if saved.is_empty() { load().into_iter().take(3).map(|game| (game.place, String::new())).collect() } else { saved }
+    if !saved.is_empty() { saved.into_iter().take(3).collect() } else { load().into_iter().take(3).map(|game| (game.place, String::new())).collect() }
 }
 
 pub fn remember(place: &str, job: &str) {
