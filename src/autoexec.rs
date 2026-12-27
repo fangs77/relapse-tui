@@ -14,9 +14,6 @@ fn store() -> PathBuf {
     config_dir().join("autoexec-store")
 }
 
-fn managed(profile: &str) -> PathBuf {
-    config_dir().join("autoexec-profiles").join(profile)
-}
 
 fn is_script(name: &str) -> bool {
     let lower = name.to_lowercase();
@@ -104,7 +101,7 @@ pub fn set_scope(name: &str, scope: Option<Vec<String>>, profiles: &[String]) ->
             if list.is_empty() {
                 return Err("pick at least one profile".into());
             }
-            if global.is_file() {
+            if global.is_file() && !kept.is_file() {
                 relocate(&global, &kept)?;
             }
             map.insert(name.to_string(), list);
@@ -126,42 +123,85 @@ pub fn delete(name: &str, profiles: &[String]) -> Result<String, String> {
     sync(profiles)
 }
 
+fn accounts_file() -> PathBuf {
+    store().join("accounts.json")
+}
+
+fn learned() -> BTreeMap<String, String> {
+    serde_json::from_str(&fs::read_to_string(accounts_file()).unwrap_or_default()).unwrap_or_default()
+}
+
+pub fn learn(profile: &str, user: &str, profiles: &[String]) {
+    let mut map = learned();
+    if user.is_empty() || map.get(profile).is_some_and(|known| known == user) {
+        return;
+    }
+    map.insert(profile.to_string(), user.to_string());
+    if private_dir(&store()).is_ok() && write_file(&accounts_file(), json!(map).to_string().as_bytes()).is_ok() && !scopes().is_empty() {
+        let _ = sync(profiles);
+    }
+}
+
+fn identities(profile: &str) -> (Vec<String>, Option<i64>) {
+    let mut names = vec![profile.to_lowercase()];
+    names.extend(learned().get(profile).map(|n| n.to_lowercase()));
+    let saved: serde_json::Value = config::resolve(Some(profile)).ok().and_then(|info| fs::read_to_string(Path::new(&info.data_dir).join("account.json")).ok()).and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    names.extend(saved["username"].as_str().map(str::to_lowercase));
+    names.retain(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')));
+    names.sort();
+    names.dedup();
+    (names, saved["user_id"].as_i64().filter(|id| *id > 0))
+}
+
+fn guarded(source: &str, profiles: &[String]) -> String {
+    let (mut names, mut ids) = (Vec::new(), Vec::new());
+    for profile in profiles {
+        let (known, id) = identities(profile);
+        names.extend(known.into_iter().map(|n| format!("[\"{n}\"] = true")));
+        ids.extend(id.map(|id| format!("[{id}] = true")));
+    }
+    format!("local players = game:GetService(\"Players\")\nlocal player = players.LocalPlayer\nwhile not player do\n    task.wait()\n    player = players.LocalPlayer\nend\nif not ({{ {} }})[player.UserId] and not ({{ {} }})[string.lower(player.Name)] then\n    return\nend\n{source}", ids.join(", "), names.join(", "))
+}
+
 pub fn sync(profiles: &[String]) -> Result<String, String> {
     let (global, map) = (config::global_autoexec(), scopes());
+    let old = config_dir().join("autoexec-profiles");
     let mut notes = Vec::new();
     for profile in profiles {
-        let wanted: Vec<&String> = map.iter().filter(|(name, list)| list.contains(profile) && store().join(name).is_file()).map(|(name, _)| name).collect();
-        let folder = managed(profile);
-        let folder_text = folder.to_string_lossy().into_owned();
         let current = config::autoexec_override(profile).unwrap_or(None);
-        if wanted.is_empty() {
-            if current.as_deref() == Some(folder_text.as_str()) {
-                config::set_autoexec_override(profile, None)?;
-            }
-            if folder.is_dir() {
-                fs::remove_dir_all(&folder).map_err(|e| e.to_string())?;
-            }
-            continue;
-        }
-        if current.as_ref().is_some_and(|c| *c != folder_text) {
-            notes.push(format!("{profile} uses its own autoexec folder, skipped"));
-            continue;
-        }
-        if folder.is_dir() {
-            fs::remove_dir_all(&folder).map_err(|e| e.to_string())?;
-        }
-        private_dir(&folder)?;
-        for name in files(&global).iter().filter(|n| !wanted.contains(n)) {
-            fs::copy(global.join(name), folder.join(name)).map_err(|e| e.to_string())?;
-        }
-        for name in wanted {
-            fs::copy(store().join(name), folder.join(name)).map_err(|e| e.to_string())?;
-        }
-        if current.is_none() {
-            config::set_autoexec_override(profile, Some(&folder_text))?;
+        match current {
+            Some(folder) if Path::new(&folder).starts_with(&old) => config::set_autoexec_override(profile, None)?,
+            Some(folder) if !map.is_empty() && Path::new(&folder) != global => notes.push(format!("{profile} uses its own autoexec folder, so these don't reach it")),
+            _ => {}
         }
     }
+    if old.is_dir() {
+        fs::remove_dir_all(&old).map_err(|e| e.to_string())?;
+    }
+    for name in files(&store()).into_iter().filter(|n| map.contains_key(n)) {
+        let chosen: Vec<String> = map[&name].iter().filter(|p| profiles.contains(p)).cloned().collect();
+        let source = fs::read_to_string(store().join(&name)).map_err(|e| e.to_string())?;
+        let target = global.join(&name);
+        if chosen.is_empty() {
+            let _ = fs::remove_file(&target);
+            continue;
+        }
+        private_dir(&global)?;
+        write_file(&target, guarded(&source, &chosen).as_bytes())?;
+    }
     Ok(notes.join(", "))
+}
+
+pub fn add(source: &Path) -> Result<String, String> {
+    let name = source.file_name().and_then(|n| n.to_str()).filter(|n| is_script(n)).ok_or("autoexec scripts end in .lua, .luau or .txt")?.to_string();
+    let text = fs::read(source).map_err(|e| e.to_string())?;
+    let (kept, global) = (store().join(&name), config::global_autoexec().join(&name));
+    let target = if kept.is_file() { kept } else { global };
+    if let Some(parent) = target.parent() {
+        private_dir(parent)?;
+    }
+    write_file(&target, &text)?;
+    Ok(name)
 }
 
 pub fn describe(script: &Script) -> String {
@@ -172,3 +212,12 @@ pub fn describe(script: &Script) -> String {
     }
 }
 
+
+pub fn renamed(old: &str, new: &str) -> Result<(), String> {
+    let mut map = scopes();
+    for list in map.values_mut() {
+        list.iter_mut().filter(|p| *p == old).for_each(|p| *p = new.to_string());
+    }
+    save_scopes(&map)?;
+    sync(&config::list()).map(|_| ())
+}

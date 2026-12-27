@@ -24,10 +24,16 @@ pub struct Client {
     pub selected: bool,
     pub place: Option<Place>,
     pub playing: Option<Playing>,
+    pub cpu: f64,
+    pub ram_kb: u64,
+    pub ticks: u64,
     pub user: String,
     pub display: String,
     pub requests: Option<Sender<Value>>,
     pub armed: Option<u64>,
+    pub armed_at: Option<Instant>,
+    pub attempts: u32,
+    pub helper_id: Option<u64>,
     session: u64,
     next_id: u64,
     stream: UnixStream,
@@ -68,14 +74,27 @@ fn open(socket: &PathBuf, channel: &str) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
+fn peer_pid(stream: &UnixStream) -> Option<u64> {
+    use std::os::unix::io::AsRawFd;
+    let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut size = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let status = unsafe { libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED, std::ptr::addr_of_mut!(credentials).cast(), &mut size) };
+    (status == 0 && credentials.pid > 0).then_some(credentials.pid as u64)
+}
+
 impl Client {
     pub fn watch_place(socket: PathBuf, events: Sender<Event>) -> Sender<Value> {
         let (requests, queue) = mpsc::channel::<Value>();
         let mut queue = Some(queue);
         thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(120);
+            let deadline = Instant::now() + Duration::from_secs(14);
+            let mut problem = String::new();
             while Instant::now() < deadline {
-                if let Ok(mut stream) = open(&socket, "relapse-tui.place.v2") {
+                let attempt = open(&socket, "relapse-tui.place.v2");
+                if let Err(error) = &attempt {
+                    problem = error.to_string();
+                }
+                if let Ok(mut stream) = attempt {
                     let _ = stream.set_read_timeout(None);
                     if let (Ok(mut writer), Some(queue)) = (stream.try_clone(), queue.take()) {
                         thread::spawn(move || {
@@ -97,6 +116,7 @@ impl Client {
                 }
                 thread::sleep(Duration::from_millis(250));
             }
+            let _ = events.send((socket, Some(json!({"channel": "place", "problem": problem}))));
         });
         requests
     }
@@ -120,18 +140,25 @@ impl Client {
             let _ = events.send((path, None));
         });
         let profile = socket.file_stem().and_then(|name| name.to_str()).and_then(|name| name.strip_prefix("relapse-")).map(str::to_string).unwrap_or_else(|| hello["profile"].as_str().unwrap_or("no profile").to_string());
+        let pid = peer_pid(&stream).unwrap_or_else(|| hello["pid"].as_u64().unwrap_or(0));
         let mut client = Client {
             socket,
             profile,
-            pid: hello["pid"].as_u64().unwrap_or(0),
+            pid,
             ready: false,
             selected: false,
             place: None,
             playing: None,
+            cpu: 0.0,
+            ram_kb: 0,
+            ticks: 0,
             user: String::new(),
             display: String::new(),
             requests: None,
             armed: None,
+            armed_at: None,
+            attempts: 0,
+            helper_id: None,
             session: 0,
             next_id: 1,
             stream,
@@ -147,9 +174,10 @@ impl Client {
         }
     }
 
-    pub fn execute(&mut self, name: &str, source: &str) -> io::Result<()> {
+    pub fn execute(&mut self, name: &str, source: &str) -> io::Result<u64> {
+        let id = self.next_id;
         let request = json!({"op": "execute", "script_id": self.next_id, "session": self.session, "source": source, "name": name});
         self.next_id += 1;
-        send(&mut self.stream, &request)
+        send(&mut self.stream, &request).map(|_| id)
     }
 }

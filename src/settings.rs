@@ -9,7 +9,7 @@ fn file() -> PathBuf {
     env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("relapsegtk/settings.ini")
 }
 
-fn state_dir() -> PathBuf {
+pub fn state_dir() -> PathBuf {
     env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".local/state"))
 }
 
@@ -90,4 +90,30 @@ pub fn save_target(target: &Target) -> io::Result<()> {
         write_to(&path, "Join", "manual-job", &manual.job)?;
     }
     Ok(())
+}
+
+pub fn launcher() -> PathBuf {
+    let installed = home().join(".local/bin/relapse-launcher");
+    let chosen = read("TUI", "launcher").filter(|p| !p.is_empty()).map(PathBuf::from);
+    let saved = read("Launcher", "path").map(PathBuf::from);
+    let on_path = env::var_os("PATH").into_iter().flat_map(|p| env::split_paths(&p).collect::<Vec<_>>()).map(|dir| dir.join("relapse-launcher"));
+    chosen.into_iter().chain([installed.clone()]).chain(saved).chain(on_path).find(|p| p.is_file()).unwrap_or(installed)
+}
+
+pub fn desktop_env() -> Vec<(String, String)> {
+    let mut vars: std::collections::BTreeMap<String, String> = env::vars().collect();
+    let output = std::process::Command::new("systemctl").args(["--user", "show-environment"]).output();
+    if let Ok(output) = output.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()) {
+        let session: std::collections::BTreeMap<String, String> = output.lines().filter_map(|l| l.split_once('=')).filter(|(_, v)| !v.starts_with("$'")).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        if session.contains_key("PATH") {
+            let current = std::mem::replace(&mut vars, session);
+            for key in ["HOME", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "LANG"] {
+                if let Some(value) = current.get(key) {
+                    vars.entry(key.to_string()).or_insert_with(|| value.clone());
+                }
+            }
+        }
+    }
+    vars.retain(|key, _| !key.starts_with("LD_") && !["SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE", "OPENSSL_CONF", "OPENSSL_MODULES", "APPDIR", "APPIMAGE"].contains(&key.as_str()));
+    vars.into_iter().collect()
 }

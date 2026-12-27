@@ -379,3 +379,27 @@ pub fn set_autoexec_override(profile: &str, value: Option<&str>) -> Result<(), S
     file.write_all(out.as_bytes()).map_err(|e| e.to_string())?;
     fs::rename(&temporary, &path).map_err(|e| e.to_string())
 }
+
+pub fn is_running(profile: &str) -> bool {
+    let Ok(info) = resolve(Some(profile)) else { return false };
+    let Ok(file) = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC).open(Path::new(&info.data_dir).join(".lock")) else { return false };
+    let result = unsafe { libc::flock(std::os::unix::io::AsRawFd::as_raw_fd(&file), libc::LOCK_SH | libc::LOCK_NB) };
+    result != 0 && matches!(std::io::Error::last_os_error().raw_os_error(), Some(libc::EWOULDBLOCK))
+}
+
+pub fn socket_state(path: &Path) -> &'static str {
+    match std::os::unix::net::UnixStream::connect(path) {
+        Ok(_) => "listening",
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => "stale",
+        Err(_) => "unreachable",
+    }
+}
+
+pub fn clear_stale_socket(profile: &str) {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let path = PathBuf::from(format!("/tmp/relapse-{profile}.sock"));
+    let ours = fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket() && m.uid() == unsafe { libc::getuid() });
+    if ours && socket_state(&path) == "stale" {
+        let _ = fs::remove_file(&path);
+    }
+}

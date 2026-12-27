@@ -5,38 +5,40 @@ use std::{fs, io::Write};
 const MARGIN: usize = 3;
 const GUTTER: usize = 2;
 
-const HELP: [&str; 18] = [
-    "1-7 or ←→    hop between tabs",
+const HELP: [&str; 19] = [
+    "1-8 or ←→    hop between tabs",
     "↑↓ or j k    move around",
     "/            search the list (blank resets it)",
     "R            reload scripts and profiles",
     "q            get out",
+    "v            save a private server link, shift+v forgets one",
     "",
     "scripts   enter edits right here, x fires it off, shift+e uses your own editor",
     "          n new, r rename, c copy, d bin it, f switch folder",
-    "clients   space ticks one, a ticks all, t makes its game your join target, f lists online friends",
-    "profiles  enter picks how it starts, t sets a place id target, u unsets it, n r d o g",
-    "autoexec  enter edits, n new, s picks where it runs (everywhere or chosen profiles)",
-    "output    ↑↓ scroll, c wipes it, s saves it to a file",
-    "editor    like nano: ctrl+o saves, ctrl+x leaves, ctrl+k cuts a line, ctrl+u pastes, ctrl+w searches",
-    "          ctrl+r saves and runs, ctrl+t goes full screen, ctrl+a and ctrl+e jump to the line ends",
+    "clients   space ticks one, a all, t join target, f friends, x closes it. cpu and ram show for each",
+    "profiles  enter picks how it starts, a adds accounts from cookies, t sets a place id target, u unsets it",
+    "autoexec  a adds one of your scripts, enter edits, n new, s picks where it runs, d delete",
+    "logs      ↑↓ picks a profile, pgup/pgdn or shift+↑↓ scroll its live log, l level, / search, s save",
+    "editor    like nano: ctrl+s saves, ctrl+x leaves, ctrl+k cuts a line, ctrl+u pastes, ctrl+w searches",
+    "          shift+arrows select, ctrl+a all, ctrl+backspace word, ctrl+z undo, ctrl+l empties, ctrl+t full",
     "history   enter starts that game with any profile, playtime is counted while you play",
     "esc       closes help, clears a search, backs you out of things",
     "",
     "nothing runs until a client says it's ready",
 ];
 
-const HINTS: [&[(&str, &str)]; 7] = [
-    &[("↵", "edit"), ("x", "run"), ("n", "new"), ("r", "rename"), ("c", "copy"), ("d", "delete"), ("f", "folder"), ("shift+e", "external")],
-    &[("↑↓", "scroll"), ("c", "clear"), ("s", "save")],
-    &[("space", "select"), ("a", "all"), ("t", "join target"), ("f", "friends")],
-    &[("↵", "launch"), ("n", "new"), ("r", "rename"), ("d", "delete"), ("t", "target"), ("u", "unset"), ("o", "overrides"), ("g", "global")],
-    &[("↵", "edit"), ("n", "new"), ("s", "where it runs"), ("d", "delete")],
+const HINTS: [&[(&str, &str)]; 8] = [
+    &[("↵", "edit"), ("x", "run"), ("n", "new"), ("r", "rename"), ("c", "copy"), ("d", "delete"), ("a", "to autoexec"), ("f", "folder"), ("shift+e", "external")],
+    &[("↑↓", "profile"), ("pgup/dn", "scroll"), ("l", "level"), ("c", "clear"), ("s", "save")],
+    &[("space", "select"), ("a", "all"), ("t", "join target"), ("f", "friends"), ("x", "kill")],
+    &[("↵", "launch"), ("n", "new"), ("a", "add account"), ("r", "rename"), ("d", "delete"), ("t", "target"), ("u", "unset"), ("P", "launcher"), ("o", "overrides"), ("g", "global")],
+    &[("↵", "edit"), ("a", "add a script"), ("n", "new"), ("s", "where it runs"), ("d", "delete")],
     &[("↵", "start it")],
     &[("↵", "apply")],
+    &[("↵", "change")],
 ];
 
-const EDITING: &[(&str, &str)] = &[("^o", "save"), ("^x", "exit"), ("^k", "cut"), ("^u", "paste"), ("^w", "search"), ("^r", "save + run"), ("^t", "full screen")];
+const EDITING: &[(&str, &str)] = &[("^s", "save"), ("^x", "exit"), ("^a", "select all"), ("^c", "copy"), ("^k", "cut"), ("^u", "paste"), ("^z", "undo"), ("^l", "clear file"), ("^w", "search"), ("^r", "save + run"), ("^t", "full screen")];
 
 struct Row(String, bool);
 
@@ -126,13 +128,13 @@ fn laid_out(theme: &Theme, rows: &[&str]) -> Vec<String> {
     (0..tall).map(|i| format!("{:<wide$}", if i >= top { rows.get(i - top).copied().unwrap_or("") } else { "" })).collect()
 }
 
-fn emblem(theme: &Theme) -> Vec<String> {
-    laid_out(theme, theme.art)
+fn emblem(theme: &Theme, icon: bool) -> Vec<String> {
+    if icon { laid_out(theme, theme.art) } else { vec![String::new(); 3] }
 }
 
 fn header(app: &App, theme: &Theme, width: usize) -> Vec<String> {
-    let art = emblem(theme);
-    let room = width.saturating_sub(art[0].chars().count() + MARGIN * 2);
+    let art = emblem(theme, app.options.icon);
+    let room = width.saturating_sub(art[0].chars().count() + MARGIN * 2 + 2);
     let ready = app.clients.iter().filter(|c| c.selected && c.ready).count();
     let chosen = app.clients.iter().filter(|c| c.selected).count();
     let status = format!("{ready}/{chosen} ready · {} connected", app.clients.len());
@@ -147,7 +149,7 @@ fn header(app: &App, theme: &Theme, width: usize) -> Vec<String> {
     let marks = laid_out(theme, theme.marks);
     art.iter().enumerate().map(|(i, line)| {
         let tinted: String = line.chars().zip(marks[i].chars().chain(std::iter::repeat(' '))).map(|(c, m)| paint(match m { 'v' => theme.tint, 'w' => theme.third, _ => theme.accent }, &c.to_string())).collect();
-        format!("{tinted}{}{}", " ".repeat(MARGIN * 2), i.checked_sub(start).and_then(|n| text.get(n)).cloned().unwrap_or_default())
+        format!("  {tinted}{}{}", " ".repeat(MARGIN * 2), i.checked_sub(start).and_then(|n| text.get(n)).cloned().unwrap_or_default())
     }).collect()
 }
 
@@ -156,7 +158,11 @@ fn listing(app: &App, theme: &Theme, items: &[String], inner: usize, height: usi
     let top = (cursor + 1).saturating_sub(height);
     items.iter().enumerate().skip(top).take(height).map(|(i, item)| {
         let text = match app.tab {
-            2 => format!("{} {}", if app.clients.get(i).is_some_and(|c| c.selected) { "●" } else { "○" }, item),
+            2 => app.clients.get(i).map_or(item.clone(), |c| {
+                let usage = if !app.options.usage { String::new() } else { format!("{:>3.0}% {:>7}", c.cpu, crate::process::memory(c.ram_kb)) };
+                let room = inner.saturating_sub(4 + usage.chars().count() + 1);
+                format!("{} {:<room$.room$} {usage}", if c.selected { "●" } else { "○" }, item)
+            }),
             4 => format!("{} {item}", if app.autoexec.get(i).is_some_and(|s| s.scope.is_none()) { "●" } else { "○" }),
             6 => format!("{} {item}", if THEMES[app.theme].name == item { "●" } else { "○" }),
             _ => item.clone(),
@@ -168,6 +174,30 @@ fn listing(app: &App, theme: &Theme, items: &[String], inner: usize, height: usi
     }).collect()
 }
 
+fn code(app: &App, theme: &Theme, path: &std::path::Path, skip: usize, height: usize, inner: usize) -> Vec<Row> {
+    let mut block = 0u8;
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let room = inner.saturating_sub(6);
+    text.lines().enumerate().filter_map(|(index, line)| {
+        let colors = crate::syntax::scan(line, &mut block);
+        if index < skip || index >= skip + height {
+            return None;
+        }
+        let mut styled = paint(theme.faint, &format!("{:>4}  ", index + 1));
+        let mut used = 0;
+        for (c, color) in line.chars().zip(colors) {
+            let part = if c == '\t' { "    ".to_string() } else if c.is_control() { String::new() } else { c.to_string() };
+            let size = part.chars().count();
+            if used + size > room {
+                break;
+            }
+            used += size;
+            styled.push_str(&paint(color.filter(|_| app.options.highlight).unwrap_or(theme.text), &part));
+        }
+        Some(Row(styled + &" ".repeat(room - used), false))
+    }).collect()
+}
+
 fn details(app: &App, theme: &Theme, picked: &str, inner: usize, height: usize) -> Vec<Row> {
     let labelled = |line: String| row(&line.chars().take(11).collect::<String>(), theme.muted, &line.chars().skip(11).collect::<String>(), |t| match t.trim() {
         "true" => paint(theme.accent, t),
@@ -175,27 +205,70 @@ fn details(app: &App, theme: &Theme, picked: &str, inner: usize, height: usize) 
         _ => paint(theme.text, t),
     }, inner);
     match app.tab {
-        0 => fs::read_to_string(app.folder.join(picked)).unwrap_or_default().lines().take(height).enumerate().map(|(i, line)| row(&format!("{:>4}  ", i + 1), theme.faint, line, |t| paint(theme.text, t), inner)).collect(),
+        1 => {
+            let lines = app.log_lines(picked);
+            let end = lines.len().saturating_sub(app.scroll).max(height.min(lines.len()));
+            lines[end.saturating_sub(height)..end].iter().map(|line| {
+                let stamp = crate::logs::stamp(line.time);
+                let lead = if picked == "all" { format!("{} {} ", &stamp[6..], line.source) } else { format!("{} ", &stamp[6..]) };
+                let level = line.level.to_lowercase();
+                row(&lead, theme.faint, &line.text, |t| if level.contains("error") { bold(&paint(theme.bright, t)) } else if level.contains("warn") { paint(theme.accent, t) } else { paint(theme.text, t) }, inner)
+            }).collect()
+        }
+        0 => code(app, theme, &app.folder.join(picked), app.scroll, height, inner),
         2 => match app.clients.get(app.cursor[2]) {
-            Some(c) => [format!("profile    {}", c.profile), format!("state      {}", if c.ready { "ready" } else { "waiting for game" }), format!("game       {}", c.place.as_ref().map_or("not reported yet".to_string(), |p| if p.name.is_empty() { format!("place {}", p.id) } else { format!("{} ({})", p.name, p.id) })), format!("account    {}", if c.user.is_empty() { "not reported yet".to_string() } else if c.display.is_empty() || c.display == c.user { format!("@{}", c.user) } else { format!("{} (@{})", c.display, c.user) }), format!("selected   {}", if c.selected { "yes" } else { "no" }), format!("socket     {}", c.socket.display())].into_iter().map(labelled).collect(),
+            Some(c) => [format!("profile    {}", c.profile), format!("state      {}", if c.ready { "ready" } else { "waiting for game" }), format!("game       {}", c.place.as_ref().map_or("not reported yet".to_string(), |p| if p.name.is_empty() { format!("place {}", p.id) } else { format!("{} ({})", p.name, p.id) })), format!("account    {}", if c.user.is_empty() { "not reported yet".to_string() } else if c.display.is_empty() || c.display == c.user { format!("@{}", c.user) } else { format!("{} (@{})", c.display, c.user) }), format!("cpu        {:.1}%", c.cpu), format!("memory     {}", crate::process::memory(c.ram_kb)), format!("selected   {}", if c.selected { "yes" } else { "no" }), format!("socket     {}", c.socket.display())].into_iter().map(labelled).collect(),
             None => vec![row("", theme.muted, "nothing running right now", |t| paint(theme.muted, t), inner)],
         },
         3 => app.infos.get(picked).cloned().unwrap_or_default().into_iter().chain([format!("join       {}", app.target_text())]).map(labelled).collect(),
         5 => match app.history.iter().find(|g| crate::history::label(g) == picked) {
             Some(game) => {
-                let mut lines = vec![format!("place      {}", game.place), format!("last       {}", crate::history::ago(game.last)), format!("playtime   {}", crate::history::span(game.total)), format!("sessions   {}", game.sessions), String::new()];
+                let mut rows: Vec<Row> = [format!("place      {}", game.place), format!("last       {}", crate::history::ago(game.last)), format!("playtime   {}", crate::history::span(game.total)), format!("sessions   {}", game.sessions)].into_iter().map(labelled).collect();
                 let mut who = game.by_profile.clone();
                 who.sort_by(|a, b| b.1.cmp(&a.1));
-                lines.extend(who.iter().map(|(name, secs)| format!("{:<11}{}", name.chars().take(10).collect::<String>(), crate::history::span(*secs))));
-                lines.into_iter().map(labelled).collect()
+                rows.push(row("", theme.muted, "", |t| paint(theme.muted, t), inner));
+                rows.push(row("", theme.muted, "played with", |t| paint(theme.muted, t), inner));
+                let widest = who.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(0).min(inner.saturating_sub(12));
+                rows.extend(who.iter().map(|(name, secs)| {
+                    let shown: String = name.chars().take(widest).collect();
+                    row(&format!("{shown:<widest$}  "), theme.text, &crate::history::span(*secs), |t| paint(theme.accent, t), inner)
+                }));
+                rows
             }
             None => Vec::new(),
         },
         4 => match app.autoexec.get(app.cursor[4]) {
-            Some(script) => [format!("runs on    {}", crate::autoexec::describe(script)), format!("file       {}", crate::autoexec::path_of(script).display()), String::new()].into_iter().map(labelled).chain(fs::read_to_string(crate::autoexec::path_of(script)).unwrap_or_default().lines().take(height.saturating_sub(3)).enumerate().map(|(i, line)| row(&format!("{:>4}  ", i + 1), theme.faint, line, |t| paint(theme.text, t), inner))).collect(),
+            Some(script) => [format!("runs on    {}", crate::autoexec::describe(script)), format!("file       {}", crate::autoexec::path_of(script).display()), String::new()].into_iter().map(labelled).chain(code(app, theme, &crate::autoexec::path_of(script), app.scroll, height.saturating_sub(3), inner)).collect(),
             None => Vec::new(),
         },
-        _ => THEMES.iter().find(|t| t.name == picked).map(|t| t.art.iter().map(|l| row("", t.accent, l, |s| paint(t.accent, s), inner)).collect()).unwrap_or_default(),
+        7 => app.options.rows().iter().find(|r| r.0 == picked).map(|(name, value, help)| {
+            let mut rows = vec![row(&format!("{name}  "), theme.muted, value, |t| bold(&paint(theme.accent, t)), inner), row("", theme.muted, "", |t| paint(theme.muted, t), inner)];
+            let mut line = String::new();
+            for word in help.split(' ').chain([""]) {
+                if word.is_empty() || line.len() + word.len() + 1 > inner {
+                    rows.push(row("", theme.text, &line, |t| paint(theme.text, t), inner));
+                    line.clear();
+                }
+                line.push_str(word);
+                line.push(' ');
+            }
+            rows
+        }).unwrap_or_default(),
+        _ => THEMES.iter().find(|t| t.name == picked).map(|t| {
+            let mut rows: Vec<Row> = t.art.iter().enumerate().map(|(index, line)| {
+                let marks: Vec<char> = t.marks.get(index).map(|m| m.chars().collect()).unwrap_or_default();
+                let styled: String = line.chars().enumerate().map(|(at, c)| paint(match marks.get(at) { Some('v') => t.tint, Some('w') => t.third, _ => t.accent }, &c.to_string())).collect();
+                Row(format!("{styled}{}", " ".repeat(inner.saturating_sub(line.chars().count()))), false)
+            }).collect();
+            rows.push(row("", theme.muted, "", |s| paint(theme.muted, s), inner));
+            for (label, color) in [("bright", t.bright), ("text", t.text), ("muted", t.muted), ("faint", t.faint), ("accent", t.accent), ("tint", t.tint), ("third", t.third), ("band", t.band), ("ink", t.ink)] {
+                let parts: Vec<u32> = color.split(';').filter_map(|n| n.parse().ok()).collect();
+                let hex = format!("#{:02x}{:02x}{:02x}", parts[0], parts[1], parts[2]);
+                let used = 6 + 2 + 8 + hex.len() + 2 + color.len() + 4;
+                rows.push(Row(format!("{}  {}{}  {}{}", paint(color, "██████"), paint(theme.text, &format!("{label:<8}")), paint(theme.accent, &hex), paint(theme.muted, &format!("rgb {color}")), " ".repeat(inner.saturating_sub(used))), false));
+            }
+            rows
+        }).unwrap_or_default(),
     }
 }
 
@@ -203,29 +276,19 @@ pub fn draw(app: &mut App) {
     let theme = &THEMES[app.theme];
     let (columns, lines) = crate::term::size();
     let width = columns - MARGIN * 2;
-    let height = lines - emblem(theme).len() - 7;
+    let height = lines - emblem(theme, app.options.icon).len() - 7;
     let items = app.visible(app.tab);
     let cursor = app.cursor[app.tab];
     let title = if app.filter.is_empty() { TABS[app.tab].to_string() } else { format!("{} · /{}", TABS[app.tab], app.filter) };
     let mut screen = vec![String::new()];
     screen.extend(header(app, theme, width));
     screen.push(String::new());
-    let prompt = app.prompt_view().map(|(a, b, c, d, e, f)| (a.to_string(), b.to_string(), c, d, e.to_vec(), f));
+    let prompt = app.prompt_view().map(|(a, b, c, d, e, f)| (a.to_string(), b, c, d, e.to_vec(), f));
     if let Some((label, value, confirm, yes, options, choice)) = prompt {
         screen.extend(boxed(theme, &title, &modal(theme, &label, &value, confirm, yes, &options, choice, width, height), width, height, true));
     } else if app.help {
         let rows: Vec<Row> = HELP.iter().map(|l| row("", theme.text, l, |t| paint(theme.text, t), width - 4)).collect();
         screen.extend(boxed(theme, "help", &rows, width, height, true));
-    } else if app.tab == 1 {
-        let end = items.len().saturating_sub(cursor);
-        let start = end.saturating_sub(height);
-        let rows: Vec<Row> = items[start..end].iter().map(|line| {
-            let split = line.char_indices().nth(10).map_or(line.len(), |(i, _)| i);
-            let loud = line.contains("  error");
-            row(&line[..split], theme.faint, &line[split..], |t| if loud { bold(&paint(theme.bright, t)) } else { paint(theme.text, t) }, width - 4)
-        }).collect();
-        let rows = if rows.is_empty() { vec![row("", theme.muted, "quiet so far", |t| paint(theme.muted, t), width - 4)] } else { rows };
-        screen.extend(boxed(theme, &title, &rows, width, height, true));
     } else {
         let narrow = width < 70 || (app.editor.is_some() && app.full);
         let side = if narrow { width } else { 24.max(36.min(width * 28 / 100)) };
@@ -235,11 +298,16 @@ pub fn draw(app: &mut App) {
         let left = boxed(theme, &title, &list_rows, side, height, app.editor.is_none());
         let right = if let Some(editor) = app.editor.as_mut() {
             let cursor_style = format!("\x1b[48;2;{}m\x1b[38;2;{}m", theme.accent, theme.ink);
-            let rows: Vec<Row> = editor.render(main - 4, height, theme.faint, theme.bright, &cursor_style).into_iter().map(|l| Row(l, false)).collect();
+            let rows: Vec<Row> = editor.render(main - 4, height, theme.faint, theme.text, &cursor_style, app.options.highlight).into_iter().map(|l| Row(l, false)).collect();
             boxed(theme, &format!("{}{}", editor.title, if editor.dirty { " ●" } else { "" }), &rows, main, height, true)
         } else {
             let rows = if picked.is_empty() { vec![row("", theme.muted, "nothing to show yet", |t| paint(theme.muted, t), main - 4)] } else { details(app, theme, &picked, main - 4, height) };
-            boxed(theme, if picked.is_empty() { "preview" } else { &picked }, &rows, main, height, false)
+            let heading = match app.tab {
+                1 if app.scroll == 0 => format!("{picked} · live"),
+                1 => format!("{picked} · scrolled back {}", app.scroll),
+                _ => picked.clone(),
+            };
+            boxed(theme, if picked.is_empty() { "preview" } else { &heading }, &rows, main, height, false)
         };
         if narrow {
             screen.extend(if app.editor.is_some() { right } else { left });
@@ -250,7 +318,7 @@ pub fn draw(app: &mut App) {
     screen.push(String::new());
     screen.push(paint(theme.muted, &fit(&app.message, width)));
     let mut used = 0;
-    let base: [(&str, &str); 3] = [("?", "help"), ("q", "quit"), ("←→", "tabs")];
+    let base: [(&str, &str); 4] = [("?", "help"), ("q", "quit"), ("←→", "tabs"), ("v", "save server")];
     let hints = if app.editor.is_some() { EDITING.to_vec() } else { HINTS[app.tab].to_vec() };
     let keys: Vec<String> = base.iter().chain(hints.iter()).chain([("/", "filter")].iter()).filter_map(|(key, action)| {
         used += key.chars().count() + action.chars().count() + 4;

@@ -14,10 +14,10 @@ pub struct Theme {
     pub marks: &'static [&'static str],
 }
 
-pub const THEMES: [Theme; 6] = [
+pub const THEMES: [Theme; 8] = [
     Theme {
         name: "relapse",
-        title: ("relapse", " tui"),
+        title: ("relapse", ""),
         art: &["▀████████▄  ", "█▄       ██ ", "███ ▀████▀  ", "██    ▀██▄  ", " ▀      ▀██▄"],
         bright: "255;255;255",
         text: "214;214;214",
@@ -103,6 +103,36 @@ pub const THEMES: [Theme; 6] = [
         ink: "18;20;6",
         tint: "227;245;60",
         third: "227;245;60",
+        marks: &[],
+    },
+    Theme {
+        name: "nightcap",
+        title: ("night", "cap"),
+        art: &["  ███▄▄▄▄   ", " ▄██████████", " ████ ▀▀███▀", "▄███▄▄ ████ ", "██████████▀ ", "   ▀▀▀▀███  "],
+        bright: "236;230;255",
+        text: "206;193;244",
+        muted: "140;125;200",
+        faint: "72;60;122",
+        accent: "153;135;227",
+        band: "24;16;56",
+        ink: "13;2;46",
+        tint: "122;93;226",
+        third: "92;66;200",
+        marks: &["  wwwwwww   ", " vwwwwwwwwww", " vvww wwwwww", "vvvvvw aaaa ", "vvvvaaaaaaa ", "   aaaaaaa  "],
+    },
+    Theme {
+        name: "isaeva",
+        title: ("isaeva", ""),
+        art: &["██▄▄   ▄▄   ", " ▀███▄██▀   ", " ▄██████    ", " ▀▀▀███▀    ", "    ███     ", "    █▀▀     "],
+        bright: "250;250;250",
+        text: "200;200;206",
+        muted: "128;128;138",
+        faint: "62;62;70",
+        accent: "255;255;255",
+        band: "30;30;36",
+        ink: "12;12;14",
+        tint: "255;255;255",
+        third: "255;255;255",
         marks: &[],
     },
 ];

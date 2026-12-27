@@ -86,3 +86,35 @@ pub fn ago(then: u64) -> String {
 pub fn label(game: &Game) -> String {
     if game.name.is_empty() { format!("place {}", game.place) } else { game.name.clone() }
 }
+
+fn recent_file() -> PathBuf {
+    file().with_file_name("recent.json")
+}
+
+pub fn recent() -> Vec<(String, String)> {
+    let saved: Vec<(String, String)> = fs::read_to_string(recent_file()).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()).and_then(|value| value.as_array().map(|list| list.iter().filter_map(|e| Some((e[0].as_str()?.to_string(), e[1].as_str()?.to_string()))).collect())).unwrap_or_default();
+    if saved.is_empty() { load().into_iter().take(3).map(|game| (game.place, String::new())).collect() } else { saved }
+}
+
+pub fn remember(place: &str, job: &str) {
+    let mut list: Vec<(String, String)> = recent().into_iter().filter(|(p, j)| p != place || j != job).collect();
+    list.insert(0, (place.to_string(), job.to_string()));
+    list.truncate(3);
+    let path = recent_file();
+    if let Some(parent) = path.parent() {
+        let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(parent);
+    }
+    let value: Vec<Value> = list.iter().map(|(p, j)| json!([p, j])).collect();
+    let _ = fs::write(path, Value::Array(value).to_string());
+}
+
+pub fn describe(place: &str, job: &str, games: &[Game]) -> String {
+    let name = games.iter().find(|g| g.place == place).map_or_else(|| format!("place {place}"), label);
+    if ["access:", "link:", "share:"].iter().any(|kind| job.starts_with(kind)) {
+        format!("private server in {name}")
+    } else if job.is_empty() {
+        name
+    } else {
+        format!("{name} (same server)")
+    }
+}

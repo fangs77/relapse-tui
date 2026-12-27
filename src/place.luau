@@ -1,6 +1,7 @@
-local key = "__relapsetui_place_v2"
+local key = "__relapsetui_place_v3"
 local env = getgenv()
 if env[key] then
+    env[key]()
     return
 end
 
@@ -46,43 +47,51 @@ local function report(target)
     end)
 end
 
-local channel = RelapseChannel.new("relapse-tui.place.v2")
-channel.Connected:Connect(function(connection)
-    peers[connection] = true
-    connection.Disconnected:Connect(function()
-        peers[connection] = nil
-    end)
-    connection.MessageReceived:Connect(function(message)
-        if type(message) ~= "table" or message.op ~= "friends" then
-            return
-        end
-        local reply = { type = "friends", friends = {} }
-        local player = game:GetService("Players").LocalPlayer
-        local ok, list = pcall(function()
-            return player:GetFriendsOnline(200)
+local channel
+local function publish()
+    if channel and channel.IsPublished then
+        return
+    end
+    channel = RelapseChannel.new("relapse-tui.place.v2")
+    channel.Connected:Connect(function(connection)
+        peers[connection] = true
+        connection.Disconnected:Connect(function()
+            peers[connection] = nil
         end)
-        if ok and type(list) == "table" then
-            for _, friend in list do
-                if #reply.friends >= 100 then
-                    break
-                end
-                if type(friend) == "table" and type(friend.PlaceId) == "number" and friend.PlaceId > 0 and type(friend.GameId) == "string" and friend.GameId ~= "" then
-                    table.insert(reply.friends, {
-                        name = string.sub(tostring(friend.UserName), 1, 100),
-                        display = string.sub(tostring(friend.DisplayName), 1, 100),
-                        place = string.format("%.0f", friend.PlaceId),
-                        job = friend.GameId,
-                        location = string.sub(tostring(friend.LastLocation or ""), 1, 100),
-                    })
-                end
+        connection.MessageReceived:Connect(function(message)
+            if type(message) ~= "table" or message.op ~= "friends" then
+                return
             end
-        else
-            reply.failed = true
-        end
-        pcall(connection.Send, connection, reply)
+            local reply = { type = "friends", friends = {} }
+            local player = game:GetService("Players").LocalPlayer
+            local ok, list = pcall(function()
+                return player:GetFriendsOnline(200)
+            end)
+            if ok and type(list) == "table" then
+                for _, friend in list do
+                    if #reply.friends >= 100 then
+                        break
+                    end
+                    if type(friend) == "table" and type(friend.PlaceId) == "number" and friend.PlaceId > 0 and type(friend.GameId) == "string" and friend.GameId ~= "" then
+                        table.insert(reply.friends, {
+                            name = string.sub(tostring(friend.UserName), 1, 100),
+                            display = string.sub(tostring(friend.DisplayName), 1, 100),
+                            place = string.format("%.0f", friend.PlaceId),
+                            job = friend.GameId,
+                            location = string.sub(tostring(friend.LastLocation or ""), 1, 100),
+                        })
+                    end
+                end
+            else
+                reply.failed = true
+            end
+            pcall(connection.Send, connection, reply)
+        end)
+        report(connection)
     end)
-    report(connection)
-end)
+end
+
+publish()
 
 game:GetPropertyChangedSignal("PlaceId"):Connect(function()
     task.defer(report)
@@ -91,4 +100,4 @@ game:GetPropertyChangedSignal("JobId"):Connect(function()
     task.defer(report)
 end)
 
-env[key] = true
+env[key] = publish
