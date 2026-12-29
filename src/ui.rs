@@ -20,7 +20,7 @@ const HELP: [&str; 18] = [
     "             i save game, I delete game",
     "autoexec     a add script, enter edit, n new, s where it runs, d delete",
     "logs         ↑↓ profile, ↵ to scroll with ↑↓, l level, / search, c clear, s save",
-    "scrolling    mouse wheel, or space to move into the right pane, esc to come back",
+    "mouse        click tabs, rows, choices and the keys below. wheel scrolls, shift+drag selects",
     "history      enter start",
     "editor       ^s save, ^x exit, ^a all, ^c copy, ^k cut, ^u paste, ^z undo, ^l empty",
     "             ^w search, ^t full screen, ^r save and run, shift+arrows select, ^backspace word",
@@ -271,6 +271,43 @@ fn details(app: &App, theme: &Theme, picked: &str, inner: usize, height: usize) 
     }
 }
 
+fn plain(styled: &str) -> String {
+    let mut out = String::new();
+    let mut escape = false;
+    for c in styled.chars() {
+        if escape {
+            escape = !c.is_ascii_alphabetic();
+        } else if c == '\x1b' {
+            escape = true;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn code_for(key: &str) -> Option<String> {
+    let code = match key {
+        "↵" => "\r",
+        "space" => " ",
+        "esc" => "\x1b",
+        "shift+e" => "E",
+        "^s" => "\x13",
+        "^x" => "\x18",
+        "^a" => "\x01",
+        "^k" => "\x0b",
+        "^u" => "\x15",
+        "^z" => "\x1a",
+        "^l" => "\x0c",
+        "^w" => "\x17",
+        "^r" => "\x12",
+        "^t" => "\x14",
+        single if single.chars().count() == 1 => single,
+        _ => return None,
+    };
+    Some(code.to_string())
+}
+
 pub fn draw(app: &mut App) {
     let theme = &THEMES[app.theme];
     let (columns, lines) = crate::term::size();
@@ -326,6 +363,7 @@ pub fn draw(app: &mut App) {
     let runnable = app.editor.as_ref().is_some_and(|e| e.script.is_some());
     let hints: Vec<(&str, &str)> = if app.editor.is_some() { EDITING.iter().filter(|h| h.0 != "^r" || runnable).copied().collect() } else { HINTS[app.tab].to_vec() };
     let mut footer = [Vec::new(), Vec::new()];
+    let mut clickable = [Vec::new(), Vec::new()];
     let (mut row_at, mut used) = (0, 0);
     for (key, action) in [("?", "help"), ("q", "quit"), ("←→", "tabs")].iter().chain(hints.iter()) {
         let size = key.chars().count() + action.chars().count() + 4;
@@ -334,10 +372,27 @@ pub fn draw(app: &mut App) {
         }
         if row_at < 2 {
             footer[row_at].push(format!("{} {}", bold(&paint(theme.accent, key)), paint(theme.muted, action)));
+            if let Some(code) = code_for(key) {
+                clickable[row_at].push((used, used + size - 3, code));
+            }
             used += size;
         }
     }
+    let base = screen.len();
     screen.extend(footer.iter().map(|keys| keys.join("   ")));
+    let mut hits = Vec::new();
+    for (offset, keys) in clickable.into_iter().enumerate() {
+        hits.extend(keys.into_iter().map(|(from, to, code)| (base + offset, MARGIN + from, MARGIN + to, code)));
+    }
+    let art = emblem(theme, app.options.icon);
+    let tab_line = 1 + (art.len() - 3) / 2 + 2;
+    let mut column = MARGIN + 2 + art[0].chars().count() + MARGIN * 2;
+    for (index, tab) in TABS.iter().enumerate() {
+        hits.push((tab_line, column, column + tab.len(), format!("tab:{index}")));
+        column += tab.len() + 3;
+    }
+    app.hits = hits;
+    app.screen = screen.iter().map(|line| format!("{}{}", " ".repeat(MARGIN), plain(line))).collect();
     let margin = " ".repeat(MARGIN);
     let body: Vec<String> = screen.iter().map(|line| format!("{margin}{line}\x1b[K")).collect();
     print!("\x1b[H{}\x1b[J", body.join("\r\n"));

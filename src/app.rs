@@ -164,6 +164,9 @@ pub struct App {
     pub log_level: usize,
     pub scroll: usize,
     pub focus: bool,
+    pub screen: Vec<String>,
+    pub hits: Vec<(usize, usize, usize, String)>,
+    last_wheel: Option<(bool, Instant)>,
     watched: u64,
     last_poll: Option<Instant>,
     pub message: String,
@@ -198,7 +201,7 @@ impl App {
         fs::create_dir_all(&folder)?;
         let saved = settings::read("TUI", "theme").or_else(|| settings::read("CLI", "theme"));
         let theme = THEMES.iter().position(|t| Some(t.name) == saved.as_deref()).unwrap_or(0);
-        let mut app = App { tab: 0, cursor: [0; 8], options: Options::load(), help: false, theme, folder, scripts: vec![], profiles: vec![], autoexec: vec![], history: vec![], last_sample: None, full: false, events: None, clients: vec![], logs: vec![], log_level: 0, scroll: 0, focus: false, watched: 0, last_poll: None, message: String::new(), filter: String::new(), target: settings::join_target(), editor: None, infos: HashMap::new(), failed: HashSet::new(), prompt: None };
+        let mut app = App { tab: 0, cursor: [0; 8], options: Options::load(), help: false, theme, folder, scripts: vec![], profiles: vec![], autoexec: vec![], history: vec![], last_sample: None, full: false, events: None, clients: vec![], logs: vec![], log_level: 0, scroll: 0, focus: false, screen: Vec::new(), hits: Vec::new(), last_wheel: None, watched: 0, last_poll: None, message: String::new(), filter: String::new(), target: settings::join_target(), editor: None, infos: HashMap::new(), failed: HashSet::new(), prompt: None };
         app.refresh();
         app.logs = logs::load(&app.profiles);
         Ok(app)
@@ -1203,34 +1206,96 @@ impl App {
         self.scroll = if up == (self.tab == 1) { self.scroll + step } else { self.scroll.saturating_sub(step) };
     }
 
-    fn wheel(&mut self, key: &str) {
+    fn split() -> (usize, bool) {
+        let width = crate::term::size().0 - 6;
+        (3 + 24.max(36.min(width * 28 / 100)), width < 70)
+    }
+
+    fn mouse(&mut self, key: &str) -> Option<String> {
         let mut parts = key.trim_start_matches("\x1b[<").trim_end_matches(['M', 'm']).split(';').filter_map(|p| p.parse::<usize>().ok());
-        let (Some(button), Some(column)) = (parts.next(), parts.next()) else { return };
-        let up = match button {
-            64 => true,
-            65 => false,
-            _ => return,
-        };
-        if let Some(editor) = self.editor.as_mut() {
-            for _ in 0..3 {
+        let (button, column, line) = (parts.next()?, parts.next()?.saturating_sub(1), parts.next()?.saturating_sub(1));
+        match button {
+            64 | 65 => self.wheel(button == 64, column),
+            0 if key.ends_with('M') => return self.click(column, line),
+            _ => {}
+        }
+        None
+    }
+
+    fn step(&mut self, up: bool) {
+        let tab = self.tab;
+        self.cursor[tab] = if up { self.cursor[tab].saturating_sub(1) } else { self.cursor[tab] + 1 };
+        self.scroll = 0;
+        self.clamp();
+    }
+
+    fn wheel(&mut self, up: bool, column: usize) {
+        let (split, narrow) = Self::split();
+        let right = if narrow { self.focus } else { column > split };
+        if self.editor.is_some() {
+            if let Some(editor) = self.editor.as_mut() {
                 editor.press(if up { "\x1b[A" } else { "\x1b[B" });
             }
-        } else if let Some(prompt) = self.prompt.as_mut() {
-            if !prompt.options.is_empty() {
-                prompt.choice = if up { prompt.choice.saturating_sub(1) } else { (prompt.choice + 1).min(prompt.options.len() - 1) };
-            }
+        } else if self.prompt.is_none() && right {
+            self.scroll_by(up, 1);
         } else {
-            let width = crate::term::size().0 - 6;
-            let right = if width < 70 { self.focus } else { column > 3 + 24.max(36.min(width * 28 / 100)) };
-            if right {
-                self.scroll_by(up, 3);
-            } else {
-                let tab = self.tab;
-                self.cursor[tab] = if up { self.cursor[tab].saturating_sub(1) } else { self.cursor[tab] + 1 };
-                self.scroll = 0;
-                self.clamp();
+            if self.last_wheel.is_some_and(|(direction, at)| direction == up && at.elapsed() < Duration::from_millis(60)) {
+                return;
+            }
+            self.last_wheel = Some((up, Instant::now()));
+            match self.prompt.as_mut() {
+                Some(prompt) if !prompt.options.is_empty() => {
+                    prompt.choice = if up { prompt.choice.saturating_sub(1) } else { (prompt.choice + 1).min(prompt.options.len() - 1) };
+                }
+                Some(_) => {}
+                None => self.step(up),
             }
         }
+    }
+
+    fn click(&mut self, column: usize, line: usize) -> Option<String> {
+        let row = self.screen.get(line)?.clone();
+        let found = |text: &str| row.find(text).map(|at| row[..at].chars().count()).is_some_and(|start| column >= start && column < start + text.chars().count());
+        if let Some(prompt) = self.prompt.as_mut() {
+            if prompt.confirm {
+                if found(" confirm ") {
+                    prompt.yes = true;
+                    return Some("\r".into());
+                }
+                return found("cancel").then(|| "\x1b".into());
+            }
+            let index = prompt.options.iter().position(|option| found(option.trim()))?;
+            prompt.choice = index;
+            return Some("\r".into());
+        }
+        if let Some(hit) = self.hits.iter().find(|hit| hit.0 == line && column >= hit.1 && column < hit.2) {
+            return Some(hit.3.clone());
+        }
+        if self.editor.is_some() || self.help {
+            return None;
+        }
+        let top = self.screen.iter().position(|l| l.trim_start().starts_with('╭'))?;
+        let rows = self.screen.len().saturating_sub(top + 5);
+        if line <= top || line > top + rows {
+            return None;
+        }
+        let (split, narrow) = Self::split();
+        if !narrow && column > split {
+            self.focus = matches!(self.tab, 0 | 1 | 4);
+            return None;
+        }
+        let first = (self.cursor[self.tab] + 1).saturating_sub(rows);
+        let index = first + line - top - 1;
+        if index >= self.visible(self.tab).len() {
+            return None;
+        }
+        self.focus = false;
+        if self.cursor[self.tab] == index {
+            return (self.tab != 1).then(|| "\r".into());
+        }
+        self.cursor[self.tab] = index;
+        self.scroll = 0;
+        None
     }
 
     fn forget_menu(&mut self) {
@@ -1269,7 +1334,17 @@ impl App {
 
     fn handle(&mut self, key: &str, term: &Term) -> io::Result<bool> {
         if key.starts_with("\x1b[<") {
-            self.wheel(key);
+            return match self.mouse(key) {
+                Some(next) => self.handle(&next, term),
+                None => Ok(true),
+            };
+        }
+        if let Some(number) = key.strip_prefix("tab:") {
+            if self.editor.is_none() {
+                self.tab = number.parse::<usize>().unwrap_or(0).min(TABS.len() - 1);
+                self.filter.clear();
+                (self.help, self.focus, self.scroll) = (false, false, 0);
+            }
             return Ok(true);
         }
         if self.focus && self.editor.is_none() && self.prompt.is_none() {
